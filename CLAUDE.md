@@ -72,8 +72,29 @@ Confirmed on a node (2026-12-06): `fiji_java21.sh` starts Fiji (ImageJ 2.16.0/1.
 
 **Fiji gotcha: `plugins/SPIM_Registration-5.0.26.jar`**, still shipped with current Fiji, registers `Define Multi-View Dataset` to the old `spim.fiji.plugin.Define_Multi_View_Dataset`, which takes precedence over multiview-reconstruction's current plugin and crashes. Move it out of `Fiji.app` (Dave moved it to `../Fiji-disabled-jars/`). The Fiji updater may restore it: re-run `check_fiji.ijm` after any update, and expect all five commands to resolve to `net.preibisch.*`.
 
+**First stitch with `fiji_java21.sh` (2026-12-06, same section, 528 step rows):** Fiji started under Java 21 and all five commands resolved to `net.preibisch.*`. The job still failed while resaving to HDF5 in `Define Multi-View Dataset` (`Generic_Resave_HDF5` → `bdv.export.WriteSequenceToHdf5$HDF5DatasetIO.createDataset`), with `NoClassDefFoundError: org/janelia/saalfeldlab/n5/codec/DataCodecInfo`. Without the dataset XML, every later macro step failed too. Fiji still exited 0: the stitch row shows 98 s wall, 41 s user, 21 s sys, 1229 MB peak RSS and `io_rchar` 39 GB, and the only output was a 14.6 KB `.h5` in `<stitched>/<section>-fused/`. Delete that file before rerunning.
+
+**Fiji gotcha: the Java-8 update site.** The Fiji install had four active update sites: ImageJ, Fiji, BigStitcher and Java-8. Within each site every file was up to date, but the sites conflict with each other:
+- **BigStitcher** supplies the Java 21 builds `BigStitcher-3.1.2`, `multiview-reconstruction-10.0.1`, `bigdataviewer-core-10.6.12` and `bigdataviewer-n5-1.0.3`. `bigdataviewer-core` 10.6.x needs N5 4.x, which provides `DataCodecInfo`.
+- **Java-8** pins Java-8-compatible versions:
+  - `jars/n5-3.5.1.jar`, the cause of the error above;
+  - `plugins/bigdataviewer_fiji-6.3.0.jar`, a duplicate of `jars/bigdataviewer_fiji-6.4.1.jar`;
+  - `plugins/SPIM_Registration-5.0.26.jar`, the jar that shadowed `Define Multi-View Dataset`, so the updater would restore it;
+  - `SPIM_Opener-2.0.2`, `HDF5_Vibez-1.1.1`, `jhdf5-19.04.1` and other n5-* jars.
+
+The command-line updater works through `fiji_java21.sh --update <command>`, for example `list-update-sites`, `list-from-site <site>`, `show jars/n5.jar` and `list-not-uptodate`. Each call re-checksums the whole install, which takes about a minute.
+
 **Still open:**
-- First full stitch with `-j <Fiji.app>/fiji-java21.sh` (symlink to `profiling/fiji_java21.sh`).
+- Fix the Fiji install by disabling the Java-8 site and updating. Before running `update`, back up `Fiji.app`, confirm the updater's command for removing a site (check `--update help`), and preview with `list-not-uptodate`, expecting `jars/n5` to move to 4.x. After updating:
+  - rerun `check_fiji.ijm` (all five commands should be `net.preibisch.*`);
+  - check there is a single `n5-4.x` jar, and no `bigdataviewer_fiji` or `SPIM_Registration` jar in `plugins/`.
+- Rerun the stitch, after deleting the partial `.h5`:
+  ```
+  bash ./submit_all_jobs.sh -i <rawData> -c ./conv -s ./stitched -j <Fiji.app>/fiji-java21.sh -n 2 -p ./prof -l <label>
+  ```
+  `<Fiji.app>/fiji-java21.sh` is a symlink to `profiling/fiji_java21.sh`.
+- Once the dataset XML exists, check why BigStitcher reported `setup 1 / 1050` for 525 tiles, and why it logged about 10,500 "missing plane" warnings, with Bio-Formats falling back to `TiffReader` for the plane count. The likely cause is how the converted OME-TIFFs' `TiffData` maps planes to TIFF pages, which may make each file look like two views.
+- `io_rchar` (39 GB) is about 11× the section's 3.58 GB of converted input. Explain why once a stitch completes.
 
 ## Conventions specific to this repo
 
