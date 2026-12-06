@@ -56,10 +56,16 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
 - outcome: `exit_code`, `timed_out` (1 when the wrapped command is `timeout` and it returned 124), `error` (empty on success; otherwise the exit status or signal, and any SIGTERM/SIGINT/SIGHUP the wrapper received, e.g. at the SLURM time limit)
 - `command`: the exact command run
 
-**Unresolved *(check)* items (to settle on the HPC):**
-- `python3` exists on the `ncpu` nodes and is ≥ 3.6.
-- `/proc/self/io` is readable there, and whether `read_bytes`/`write_bytes` are non-zero on the Crick filesystems.
-- With `--ntasks=1` and no `--cpus-per-task`, which of `SLURM_CPUS_PER_TASK`/`SLURM_JOB_CPUS_PER_NODE` is set, and the `affinity_cpus` it gives.
+**HPC findings from the first smoke test (2026-12-06, one 525-tile section, jobs 65849703/65849704):**
+- `python3` on the nodes was 3.13.1, but that came from Dave's conda `(base)` env on `PATH`, not a system Python: profiling relies on it being active in jobs.
+- `/proc/self/io` is readable, but `fs_read_bytes`/`fs_write_bytes` are ~0 on nemo (network FS): use `io_rchar`/`io_wchar` for I/O volume.
+- With `--ntasks=1` and no `--cpus-per-task`, SLURM still allocated 2 CPUs to conversion tasks (`--mem=4G`) and 6 to the stitch (`--mem=128G`), apparently scaled with memory; `affinity_cpus` equalled `alloc_cpus` in every row, so cgroups confine jobs to their allocation.
+- `wall_s` is ~10 s below sacct `Elapsed` (module load and job start-up); stitch `max_rss_mb` (696) agreed with sacct `MaxRSS` (711 MB).
+- Conversion: ~44 s wall, ~4 s CPU, ~245 MB peak RSS per tile; ~147 MB read per task against a 14.6 MB tile (mostly the Python env); output 6.8 MB.
+- Input data gotcha: that section's `tilePositions.csv` had a header row (`positionArray_1..4`), which makes tile 1 fail and silently shifts every other tile's position by one row. Dave removed it (backup kept alongside as `tilePositions.with_header.csv.bak`). Other sections may have the same header.
+
+**Still open:**
+- The smoke-test stitch exited 0 after 28 s with no output at all (read ~49 MB of 3.58 GB input): cause under investigation from the job log.
 
 ## Conventions specific to this repo
 
