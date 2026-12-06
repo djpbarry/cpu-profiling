@@ -27,6 +27,7 @@
 # (the SLURM allocation), not to the node's total RAM as Jaunch would.
 #
 # --dry-run as the first argument prints the java command instead of running it.
+# FIJI_NO_BATCH=1 leaves out the `-batch` argument Jaunch adds in headless mode.
 
 set -u
 
@@ -132,7 +133,10 @@ for arg in "$@"; do
     [ "$arg" = "--headless" ] && continue
     app_args+=("$arg")
 done
-main_args=(net.imagej.Main -batch "${app_args[@]}")
+# FIJI_NO_BATCH=1 omits Jaunch's `-batch` (diagnostic: it may clash with -macro).
+batch_arg=(-batch)
+[ "${FIJI_NO_BATCH:-}" = "1" ] && batch_arg=()
+main_args=(net.imagej.Main "${batch_arg[@]}" "${app_args[@]}")
 
 cmd=("$java_bin" "${jvm_opts[@]}" -cp "$classpath" org.scijava.launcher.ClassLauncher "${main_args[@]}")
 
