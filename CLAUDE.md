@@ -64,8 +64,12 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
 - Conversion: ~44 s wall, ~4 s CPU, ~245 MB peak RSS per tile; ~147 MB read per task against a 14.6 MB tile (mostly the Python env); output 6.8 MB.
 - Input data gotcha: that section's `tilePositions.csv` had a header row (`positionArray_1..4`), which makes tile 1 fail and silently shifts every other tile's position by one row. Dave removed it (backup kept alongside as `tilePositions.with_header.csv.bak`). Other sections may have the same header.
 
+- First stitch attempts exited 0 with no output: the Fiji at `-j` had no working BigStitcher (an old `spim.fiji` plugin crashed with `VerifyError`; later, BigStitcher jars compiled for Java 21 couldn't load under Java 1.8). Fiji exits 0 even after macro errors, so only the presence of fused output shows success (WP3).
+
+**Fiji / Java on the nodes (`profiling/fiji_java21.sh`):** current BigStitcher (3.1.2, multiview-reconstruction 10.0.1, ImageJ 1.54p in the Fiji installed 2026-12-06) needs Java 21. The old `ImageJ-linux64` launcher can't start Java 9+, and the new `fiji-linux-x64` (Jaunch) needs glibc ≥ 2.34, which the `ncpu` nodes lack. `profiling/fiji_java21.sh` builds the java command `fiji-linux-x64` would (from Fiji's `config/jaunch/fiji.toml`, Linux x64, headless), loads `Java/21` itself (overriding `run_bigstitcher.sh`'s `Java/1.8`), and `exec`s java, so no upstream script changes. It takes the same `--headless -macro <file> <args>` arguments; finds Fiji from `FIJI_DIR` or the directory it's invoked from (so symlink it into `Fiji.app` and point `-j` at the symlink, since `FIJI_DIR` isn't in the jobs' `--export` list); heap is `FIJI_HEAP` or `-XX:MaxRAMPercentage=75` of the job's cgroup limit (Jaunch would use 75% of node RAM); `--dry-run` prints the command. `profiling/check_fiji.ijm` prints which class each BigStitcher command resolves to. This differs from upstream's environment (Java 8 + old launcher), so record which Fiji/BigStitcher version every profiling run used.
+
 **Still open:**
-- The smoke-test stitch exited 0 after 28 s with no output at all (read ~49 MB of 3.58 GB input): cause under investigation from the job log.
+- Confirm `fiji_java21.sh` starts Fiji on a node and `check_fiji.ijm` shows `net.preibisch.*` classes for all five commands.
 
 ## Conventions specific to this repo
 
