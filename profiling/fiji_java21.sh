@@ -27,8 +27,6 @@
 # (the SLURM allocation), not to the node's total RAM as Jaunch would.
 #
 # --dry-run as the first argument prints the java command instead of running it.
-# FIJI_NO_BATCH=1 leaves out the `-batch` argument Jaunch adds in headless mode.
-
 set -u
 
 dry_run=false
@@ -127,16 +125,18 @@ jvm_opts=(
     -Dapple.awt.UIElement=true
 )
 
-# --- Arguments: Jaunch consumes --headless and adds `net.imagej.Main -batch` ---
+# --- Arguments ---
+# Jaunch consumes --headless (headless mode comes from -Djava.awt.headless above).
+# It would also add `-batch`, but ImageJ then reads the next argument as the
+# macro file, so `-batch -macro <file>` looks for a macro named "-macro"
+# (seen on the HPC 2026-12-06). The old launcher passed `-macro <file> <args>`
+# without -batch, which works, so -batch is left out.
 app_args=()
 for arg in "$@"; do
     [ "$arg" = "--headless" ] && continue
     app_args+=("$arg")
 done
-# FIJI_NO_BATCH=1 omits Jaunch's `-batch` (diagnostic: it may clash with -macro).
-batch_arg=(-batch)
-[ "${FIJI_NO_BATCH:-}" = "1" ] && batch_arg=()
-main_args=(net.imagej.Main "${batch_arg[@]}" "${app_args[@]}")
+main_args=(net.imagej.Main "${app_args[@]}")
 
 cmd=("$java_bin" "${jvm_opts[@]}" -cp "$classpath" org.scijava.launcher.ClassLauncher "${main_args[@]}")
 
