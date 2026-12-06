@@ -27,6 +27,8 @@
 # (the SLURM allocation), not to the node's total RAM as Jaunch would.
 #
 # --dry-run as the first argument prints the java command instead of running it.
+# --update <command> runs Fiji's command-line updater (e.g. list-update-sites,
+# list-modified, update), which the native launchers can't start here either.
 set -u
 
 dry_run=false
@@ -136,9 +138,17 @@ for arg in "$@"; do
     [ "$arg" = "--headless" ] && continue
     app_args+=("$arg")
 done
-main_args=(net.imagej.Main "${app_args[@]}")
 
-cmd=("$java_bin" "${jvm_opts[@]}" -cp "$classpath" org.scijava.launcher.ClassLauncher "${main_args[@]}")
+if [ "${app_args[0]:-}" = "--update" ]; then
+    # Fiji's command-line updater, as fiji.toml's --update mode runs it:
+    # main class net.imagej.updater.CommandLine, -Dpatch.ij1=false, info logging,
+    # remaining arguments passed through (e.g. list-update-sites, update).
+    jvm_opts+=(-Dpatch.ij1=false -Dscijava.log.level=info)
+    cmd=("$java_bin" "${jvm_opts[@]}" -cp "$classpath:." net.imagej.updater.CommandLine "${app_args[@]:1}")
+else
+    main_args=(net.imagej.Main "${app_args[@]}")
+    cmd=("$java_bin" "${jvm_opts[@]}" -cp "$classpath" org.scijava.launcher.ClassLauncher "${main_args[@]}")
+fi
 
 if [ "$dry_run" = true ]; then
     echo "Fiji dir: $app_dir"

@@ -68,8 +68,12 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
 
 **Fiji / Java on the nodes (`profiling/fiji_java21.sh`):** current BigStitcher (3.1.2, multiview-reconstruction 10.0.1, ImageJ 1.54p in the Fiji installed 2026-12-06) needs Java 21. The old `ImageJ-linux64` launcher can't start Java 9+, and the new `fiji-linux-x64` (Jaunch) needs glibc ≥ 2.34, which the `ncpu` nodes lack. `profiling/fiji_java21.sh` builds the java command `fiji-linux-x64` would (from Fiji's `config/jaunch/fiji.toml`, Linux x64, headless), loads `Java/21` itself (overriding `run_bigstitcher.sh`'s `Java/1.8`), and `exec`s java, so no upstream script changes. It takes the same `--headless -macro <file> <args>` arguments; finds Fiji from `FIJI_DIR` or the directory it's invoked from (so symlink it into `Fiji.app` and point `-j` at the symlink, since `FIJI_DIR` isn't in the jobs' `--export` list); heap is `FIJI_HEAP` or `-XX:MaxRAMPercentage=75` of the job's cgroup limit (Jaunch would use 75% of node RAM); `--dry-run` prints the command. `profiling/check_fiji.ijm` prints which class each BigStitcher command resolves to. This differs from upstream's environment (Java 8 + old launcher), so record which Fiji/BigStitcher version every profiling run used.
 
+Confirmed on a node (2026-12-06): `fiji_java21.sh` starts Fiji (ImageJ 2.16.0/1.54p) under Java 21. Jaunch's headless `-batch` argument must *not* be passed (ImageJ then treats `-macro` as the macro file name). A `JavaScriptScriptLanguage` "Cannot create plugin" error at start-up is harmless (no JavaScript engine in Java 15+).
+
+**Fiji gotcha: `plugins/SPIM_Registration-5.0.26.jar`**, still shipped with current Fiji, registers `Define Multi-View Dataset` to the old `spim.fiji.plugin.Define_Multi_View_Dataset`, which takes precedence over multiview-reconstruction's current plugin and crashes. Move it out of `Fiji.app` (Dave moved it to `../Fiji-disabled-jars/`). The Fiji updater may restore it: re-run `check_fiji.ijm` after any update, and expect all five commands to resolve to `net.preibisch.*`.
+
 **Still open:**
-- Confirm `fiji_java21.sh` starts Fiji on a node and `check_fiji.ijm` shows `net.preibisch.*` classes for all five commands.
+- First full stitch with `-j <Fiji.app>/fiji-java21.sh` (symlink to `profiling/fiji_java21.sh`).
 
 ## Conventions specific to this repo
 
