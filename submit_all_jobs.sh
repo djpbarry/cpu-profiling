@@ -1,7 +1,7 @@
 #!/bin/bash
 
 usage() {
-    echo "Usage: ./submit_all_jobs.sh -i <input_base_dir> -c <converted_base_dir> -s <stitched_base_dir> -j <fiji_path> [-l label_filter] [-f array_indices] [-n section_indices] [-x]"
+    echo "Usage: ./submit_all_jobs.sh -i <input_base_dir> -c <converted_base_dir> -s <stitched_base_dir> -j <fiji_path> [-l label_filter] [-f array_indices] [-n section_indices] [-x] [-p profile_dir]"
     echo "  -i  Input base directory (required)"
     echo "  -c  Converted files base directory (required)"
     echo "  -s  Stitched output base directory (required)"
@@ -10,6 +10,7 @@ usage() {
     echo "  -f  File indices to process (optional, e.g. '246,247,248')"
     echo "  -n  Section indices to process (optional, e.g. '1,3,5')"
     echo "  -x  Delete converted files after successful stitching (optional)"
+    echo "  -p  Profiling output directory (optional; fork only). Records each step's cost there."
     exit 1
 }
 
@@ -22,8 +23,9 @@ LABEL_FILTER=""
 ARRAY_INDICES=""
 SECTION_INDICES=""
 CLEANUP=false
+PROFILE_DIR=""
 
-while getopts "i:c:s:j:l:f:n:x" opt; do
+while getopts "i:c:s:j:l:f:n:xp:" opt; do
     case $opt in
         i) INPUT_BASE_DIR="$OPTARG" ;;
         c) CONVERTED_BASE_DIR="$OPTARG" ;;
@@ -33,6 +35,7 @@ while getopts "i:c:s:j:l:f:n:x" opt; do
         f) ARRAY_INDICES="$OPTARG" ;;
         n) SECTION_INDICES="$OPTARG" ;;
         x) CLEANUP=true ;;
+        p) PROFILE_DIR="$OPTARG" ;;
         *) usage ;;
     esac
 done
@@ -41,6 +44,21 @@ done
 if [ -z "$INPUT_BASE_DIR" ] || [ -z "$CONVERTED_BASE_DIR" ] || [ -z "$STITCHED_BASE_DIR" ] || [ -z "$FIJI_PATH" ]; then
     echo "Error: -i, -c, -s and -j are required"
     usage
+fi
+
+# Profiling (fork): pass PROFILE_DIR to every step job. Without -p this stays
+# empty and the --export lists below are exactly upstream's.
+profile_export=""
+if [ -n "$PROFILE_DIR" ]; then
+    PROFILE_DIR=$(realpath -m "$PROFILE_DIR")
+    input_abs=$(realpath -m "$INPUT_BASE_DIR")
+    if [[ "$PROFILE_DIR/" == "$input_abs/"* ]]; then
+        echo "Error: profiling directory must not be inside the input directory ($input_abs)"
+        exit 1
+    fi
+    mkdir -p "$PROFILE_DIR/steps" || exit 1
+    profile_export=",PROFILE_DIR=$PROFILE_DIR"
+    echo "Profiling enabled: step records will be written to $PROFILE_DIR/steps"
 fi
 
 # Build list of directories to process, optionally filtered by label
@@ -102,7 +120,7 @@ for INPUT_DIR in "${dirs[@]}"; do
     if [ -f "${INPUT_DIR}/tilePositions.csv" ]; then
         echo "Skipping positions job for $INPUT_DIR - tilePositions.csv already exists"
     else
-        positions_job_id=$(sbatch --export=INPUT_DIR="$INPUT_DIR" \
+        positions_job_id=$(sbatch --export=INPUT_DIR="$INPUT_DIR""$profile_export" \
                                   --parsable \
                                   prepare_positions.sh)
         echo "Submitted positions job $positions_job_id for $INPUT_DIR"
@@ -112,13 +130,13 @@ for INPUT_DIR in "${dirs[@]}"; do
     if [ -z "$array_spec" ]; then
         echo "Skipping conversion for $INPUT_DIR - all tiles already converted in $CONVERTED_DIR"
     else
-        conv_args=(--array="$array_spec" --export=INPUT_DIR="$INPUT_DIR",OUTPUT_DIR="$CONVERTED_DIR" --parsable)
+        conv_args=(--array="$array_spec" --export=INPUT_DIR="$INPUT_DIR",OUTPUT_DIR="$CONVERTED_DIR""$profile_export" --parsable)
         [ -n "$positions_job_id" ] && conv_args+=(--dependency=afterok:"$positions_job_id")
         conv_job_id=$(sbatch "${conv_args[@]}" ome_convert.sh)
         echo "Submitted conversion job $conv_job_id for $INPUT_DIR (tiles: $array_spec)"
     fi
 
-    stitch_args=(--export=INPUT_DIR="$CONVERTED_DIR",OUTPUT_DIR="$STITCHED_DIR",FIJI_PATH="$FIJI_PATH" --parsable)
+    stitch_args=(--export=INPUT_DIR="$CONVERTED_DIR",OUTPUT_DIR="$STITCHED_DIR",FIJI_PATH="$FIJI_PATH""$profile_export" --parsable)
     [ -n "$conv_job_id" ] && stitch_args+=(--dependency=afterok:"$conv_job_id")
     stitch_job_id=$(sbatch "${stitch_args[@]}" run_bigstitcher.sh)
     echo "Submitted stitching job $stitch_job_id for $CONVERTED_DIR"

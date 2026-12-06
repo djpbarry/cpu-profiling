@@ -49,7 +49,7 @@ You now have everything ready to stitch and fuse your images. The scripts in thi
 To start the stitching process, using the demo data in this repo as an example, run the [submit_all_jobs.sh](./submit_all_jobs.sh) as follows:
 ```shell
 cd <path_to_this_repo>
-./submit_all_jobs.sh -i <input_base_dir> -c <converted_base_dir> -s <stitched_base_dir> -j <fiji_path> [-l label_filter] [-f array_indices] [-n section_indices] [-x]
+./submit_all_jobs.sh -i <input_base_dir> -c <converted_base_dir> -s <stitched_base_dir> -j <fiji_path> [-l label_filter] [-f array_indices] [-n section_indices] [-x] [-p profile_dir]
 ```
 where each parameter specifies the following:
 
@@ -63,6 +63,7 @@ where each parameter specifies the following:
 | -f | File indices to process (optional, e.g. '246,247,248') |
 | -n | Section indices to process (optional, e.g. '1,3,5') |
 | -x | Delete converted files after successful stitching (optional) |
+| -p | Profiling output directory (optional, profiling fork only). Records the time, CPU, memory, I/O and data sizes of each step there; merge the records with `python3 profiling/collect_steps.py <profile_dir>`. Must not be inside the input directory. |
 
 For example:
 ```shell

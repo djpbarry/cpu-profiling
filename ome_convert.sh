@@ -16,4 +16,11 @@ output="$OUTPUT_DIR/${basename}.ome.tif"
 
 echo "Job $SLURM_ARRAY_TASK_ID processing: $f"
 
-pixi run --frozen python ./convert_brainsaw_tiffs.py "$f" "$output" "${INPUT_DIR}/tilePositions.csv"
+# Profiling hook (fork): with PROFILE_DIR set, run the step under profiling/wrap.py,
+# which records its cost and passes its exit status through. Unset, the array is
+# empty and the step runs exactly as upstream.
+profile=()
+[ -n "$PROFILE_DIR" ] && profile=(python3 ./profiling/wrap.py --profile-dir "$PROFILE_DIR"
+    --section "$(basename "$INPUT_DIR")" --step convert --input "$f" --output "$output" --)
+
+"${profile[@]}" pixi run --frozen python ./convert_brainsaw_tiffs.py "$f" "$output" "${INPUT_DIR}/tilePositions.csv"

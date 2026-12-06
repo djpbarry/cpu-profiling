@@ -33,6 +33,34 @@ Key invariant: **stage positions and tile/z indices are correlated by row positi
 
 `input-test/` and `output-test/` are small real example datasets (two sections) used to demonstrate/verify the pipeline end-to-end; `output-test` shows the expected final fused output shape.
 
+## Profiling fork
+
+This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing), extended per `brainsaw_profiling_fork_plan.md` to measure CPU core-hours, peak RAM and peak disk per step. **With profiling off, the pipeline must behave exactly like upstream**: every hook in an upstream file is inert unless `PROFILE_DIR` is set. New code lives in `profiling/`.
+
+**Enabling it:** `./submit_all_jobs.sh ... -p <profile_dir>`. `submit_all_jobs.sh` refuses a profiling dir inside the input base dir, creates `<profile_dir>/steps/`, and appends `PROFILE_DIR=<abs path>` to each step job's `--export` list. Afterwards, `python3 profiling/collect_steps.py <profile_dir>` merges the per-step files into `<profile_dir>/steps.csv` (safe to re-run at any time).
+
+**Upstream files touched (all inert without `PROFILE_DIR`):**
+- `submit_all_jobs.sh`: `-p` flag; `$profile_export` appended to the three `--export` lists (empty string without `-p`).
+- `prepare_positions.sh`, `ome_convert.sh`, `run_bigstitcher.sh`: a `profile=()` array, set to a `profiling/wrap.py ... --` prefix only when `PROFILE_DIR` is set, placed in front of the step's command (`"${profile[@]}" <command>`). In `run_bigstitcher.sh` the prefix wraps the whole `timeout 119m fiji ...`, and the job still ends with `exit 0`.
+- Not instrumented: the optional cleanup job (an inline `--wrap` in `submit_all_jobs.sh`), and positions jobs skipped because `tilePositions.csv` already exists.
+
+**`profiling/wrap.py` (WP1):** runs the step command as a child, waits with `wait4()`, and exits with the child's status (signal deaths as 128+N), so `afterok` dependencies behave as before. It must run under the nodes' system `python3` (standard library only, Python ≥ 3.6, Linux only) so it doesn't depend on pixi. It never stops a step from running: if recording fails it warns on stderr. It writes one CSV per step to `<profile_dir>/steps/<section>__<step>__<jobid>[_<taskid>].csv` (atomically, via a temp file), never to one shared file, because concurrent appends from array tasks aren't safe on network filesystems.
+
+`steps.csv` columns:
+- identity: `section`, `step` (`positions`/`convert`/`stitch`), `slurm_job_id`, `array_job_id`, `array_task_id`, `node`
+- allocation: `alloc_cpus` (`SLURM_CPUS_PER_TASK`, else `SLURM_JOB_CPUS_PER_NODE`), `affinity_cpus` (CPUs the process may actually use; compare with `alloc_cpus` to see cgroup confinement), `req_mem_gb`
+- time: `start_utc`, `end_utc`, `wall_s` (command only; excludes module loads and queueing), `user_s`, `sys_s` (whole command tree, from rusage)
+- memory: `max_rss_mb`, the largest single process in the tree, not a sum
+- I/O (deltas of `/proc/self/io`, whole tree): `fs_read_bytes`/`fs_write_bytes` (storage-level, often 0 on network filesystems), `io_rchar`/`io_wchar` (syscall-level)
+- data: `input_bytes` (`--input` paths before the run), `output_bytes` (`--output` paths after), apparent sizes, directories summed recursively, missing = 0
+- outcome: `exit_code`, `timed_out` (1 when the wrapped command is `timeout` and it returned 124), `error` (empty on success; otherwise the exit status or signal, and any SIGTERM/SIGINT/SIGHUP the wrapper received, e.g. at the SLURM time limit)
+- `command`: the exact command run
+
+**Unresolved *(check)* items (to settle on the HPC):**
+- `python3` exists on the `ncpu` nodes and is ≥ 3.6.
+- `/proc/self/io` is readable there, and whether `read_bytes`/`write_bytes` are non-zero on the Crick filesystems.
+- With `--ntasks=1` and no `--cpus-per-task`, which of `SLURM_CPUS_PER_TASK`/`SLURM_JOB_CPUS_PER_NODE` is set, and the `affinity_cpus` it gives.
+
 ## Conventions specific to this repo
 
 - All pipeline scripts assume execution from the repository root (paths like `./ome_convert.sh`, `./Run_BigStitcher.ijm` are relative).
