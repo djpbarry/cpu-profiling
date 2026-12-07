@@ -100,4 +100,4 @@ The command-line updater works through `fiji_java21.sh --update <command>`, for 
 
 - All pipeline scripts assume execution from the repository root (paths like `./ome_convert.sh`, `./Run_BigStitcher.ijm` are relative).
 - SLURM scripts pass parameters between jobs via `--export` environment variables (`INPUT_DIR`, `OUTPUT_DIR`, `FIJI_PATH`), not command-line args.
-- FIJI must be run headless with `Java/1.8` (`ml Java/1.8`) specifically — this is required by the BigStitcher/FIJI version in use.
+- FIJI must be run headless. Upstream's `run_bigstitcher.sh` loads `Java/1.8` (`ml Java/1.8`), which the upstream BigStitcher/FIJI version requires. Profiling runs instead point `-j` at `profiling/fiji_java21.sh`, which loads `Java/21` itself, as current BigStitcher needs (see "Fiji / Java on the nodes" above). Don't change `run_bigstitcher.sh`'s `ml Java/1.8`.
