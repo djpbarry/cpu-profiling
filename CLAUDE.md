@@ -92,7 +92,16 @@ The command-line updater works through `fiji_java21.sh --update <command>`, for 
 
 No BigStitcher-site files were listed, so those are up to date.
 
-Inference, not yet confirmed: the install's core (ImageJ 2.16.0 / 1.54p and its libraries) came from the Java-8 site, which overrode the old `ImageJ`/`Fiji` sites. The 2026-12-06 download looks like the Java-8 ("stable") Fiji distribution, with BigStitcher's Java 21 jars added on top. Removing Java-8 loses the core, and keeping it keeps `n5-3.5.1`. The current Java 21 core is probably on the disabled `Fiji-Latest` site (`https://sites.imagej.net/Fiji/`), but this hasn't been checked.
+Inference, supported by the fresh install below but not yet confirmed: the install's core (ImageJ 2.16.0 / 1.54p and its libraries) came from the Java-8 site, which overrode the old `ImageJ`/`Fiji` sites. The 2026-12-06 download looks like the Java-8 ("stable") Fiji distribution, with BigStitcher's Java 21 jars added on top. Removing Java-8 loses the core, and keeping it keeps `n5-3.5.1`. The current Java 21 core is probably on the disabled `Fiji-Latest` site (`https://sites.imagej.net/Fiji/`), but this hasn't been checked.
+
+**The fresh install (2026-12-07) has the same problem.** This is before BigStitcher was added:
+- Active update sites: ImageJ, Fiji and Java-8.
+- ImageJ 2.16.0/1.54p.
+- Problem jars: `jars/n5-3.5.1`, `jars/bigdataviewer-core-10.6.4`, `plugins/bigdataviewer_fiji-6.3.0` and `plugins/SPIM_Registration-5.0.26`.
+- `check_fiji.ijm`: `Define Multi-View Dataset` resolves to `spim.fiji.*`, and the other four commands are MISSING.
+- No bundled Java: `java/linux64` is absent.
+
+So this download is also the Java-8 ("stable") distribution, which supports the inference above. Adding the BigStitcher site would recreate the same broken mix. Its `fiji.toml` options match `fiji_java21.sh` for Linux x64; the `java-version-minimum=1.8` and `recommended=1.8.0_172` values appear in it too, so they don't identify which distribution it is.
 
 To undo the deactivation, copy `db.xml.gz` back from the backup (`cp ../Fiji.app.bak-2026-12-07/db.xml.gz Fiji.app/`), then check that `list-update-sites | grep -v DISABLED` shows ImageJ, Fiji, Java-8 and BigStitcher again.
 
