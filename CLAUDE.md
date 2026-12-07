@@ -82,12 +82,29 @@ Confirmed on a node (2026-12-06): `fiji_java21.sh` starts Fiji (ImageJ 2.16.0/1.
   - `plugins/SPIM_Registration-5.0.26.jar`, the jar that shadowed `Define Multi-View Dataset`, so the updater would restore it;
   - `SPIM_Opener-2.0.2`, `HDF5_Vibez-1.1.1`, `jhdf5-19.04.1` and other n5-* jars.
 
-The command-line updater works through `fiji_java21.sh --update <command>`, for example `list-update-sites`, `list-from-site <site>`, `show jars/n5.jar` and `list-not-uptodate`. Each call re-checksums the whole install, which takes about a minute.
+The command-line updater works through `fiji_java21.sh --update <command>`, for example `list-update-sites`, `list-from-site <site>`, `show jars/n5.jar` and `list-not-uptodate`. Each call re-checksums the whole install, which takes about a minute. `--update help` lists every command. Sites are switched off with `deactivate-update-site <nick>` (keeps the entry) or `remove-update-site <nick>` (deletes it). Update-site settings are stored in `Fiji.app/db.xml.gz`.
+
+**Deactivating Java-8 doesn't fix the install (2026-12-07).** Dave backed up the install to `Fiji.app.bak-2026-12-07` (`cp -a`, alongside `Fiji.app`), then ran `deactivate-update-site Java-8`. That left ImageJ, Fiji and BigStitcher active. `update` was **not** run. `list-not-uptodate` then showed that the active `ImageJ` (`https://update.imagej.net/`) and `Fiji` (`https://update.fiji.sc/`) sites serve 2014–2016 versions:
+- `imagej-2.0.0-rc-43`, `TrackMate_-2.8.1`, `bio-formats 5.1.10`, `scijava-common-2.50.1` and so on;
+- `UPDATEABLE`, i.e. `update` would *downgrade* them: `imglib2-2.5.0`, `imglib2-roi-0.4.2`, `mpicbg-1.1.1` and `spim_data-2.0.1`;
+- `NOT_INSTALLED`, i.e. `update` would reinstall it: `plugins/SPIM_Registration-3.0.5.jar`;
+- `MODIFIED`: almost every installed jar, because the updater no longer recognises the versions that came from Java-8.
+
+No BigStitcher-site files were listed, so those are up to date.
+
+Inference, not yet confirmed: the install's core (ImageJ 2.16.0 / 1.54p and its libraries) came from the Java-8 site, which overrode the old `ImageJ`/`Fiji` sites. The 2026-12-06 download looks like the Java-8 ("stable") Fiji distribution, with BigStitcher's Java 21 jars added on top. Removing Java-8 loses the core, and keeping it keeps `n5-3.5.1`. The current Java 21 core is probably on the disabled `Fiji-Latest` site (`https://sites.imagej.net/Fiji/`), but this hasn't been checked.
+
+To undo the deactivation, copy `db.xml.gz` back from the backup (`cp ../Fiji.app.bak-2026-12-07/db.xml.gz Fiji.app/`), then check that `list-update-sites | grep -v DISABLED` shows ImageJ, Fiji, Java-8 and BigStitcher again.
 
 **Still open:**
-- Fix the Fiji install by disabling the Java-8 site and updating. Before running `update`, back up `Fiji.app`, confirm the updater's command for removing a site (check `--update help`), and preview with `list-not-uptodate`, expecting `jars/n5` to move to 4.x. After updating:
+- Fix the Fiji install. Deactivating Java-8 alone doesn't work (see above): don't run `update` while ImageJ, Fiji and BigStitcher are the only active sites. First restore `db.xml.gz` from the backup. Then choose one of:
+  - **Fresh install (recommended):** download the current Java 21 ("Latest") Linux x64 Fiji into a new directory, enable only the BigStitcher site on top of its defaults, update, and symlink `fiji-java21.sh` into it. `fiji_java21.sh` already handles the glibc limit of its launcher.
+  - **Repair this install:** enable `Fiji-Latest` and preview again with `list-not-uptodate`. How Fiji-Latest, Java-8 and the old `ImageJ`/`Fiji` sites rank against each other is unknown, so the result could still be a mix.
+
+  Either way, afterwards:
   - rerun `check_fiji.ijm` (all five commands should be `net.preibisch.*`);
-  - check there is a single `n5-4.x` jar, and no `bigdataviewer_fiji` or `SPIM_Registration` jar in `plugins/`.
+  - check there is a single `n5-4.x` jar, and no `bigdataviewer_fiji` or `SPIM_Registration` jar in `plugins/`;
+  - record the Fiji/BigStitcher versions the profiling runs use.
 - Rerun the stitch, after deleting the partial `.h5`:
   ```
   bash ./submit_all_jobs.sh -i <rawData> -c ./conv -s ./stitched -j <Fiji.app>/fiji-java21.sh -n 2 -p ./prof -l <label>
