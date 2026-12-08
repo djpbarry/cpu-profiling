@@ -21,8 +21,25 @@ def parse_filename(path: Path):
     return tile_index, z_index
 
 
+def _is_numeric_row(line: str) -> bool:
+    try:
+        [float(field.strip().strip('"')) for field in line.split(',')]
+        return True
+    except ValueError:
+        return False
+
+
 def load_positions(csv_path: Path) -> pd.DataFrame:
-    return pd.read_csv(csv_path, header=None)
+    """Read tilePositions.csv, with or without a header row.
+
+    mat_to_csv.py writes no header, but some BrainSaw exports start with one
+    (positionArray_1,...,positionArray_4). Either way, columns are used by
+    position and row N is tile N+1, so a header row is skipped, never read as a tile.
+    """
+    with open(csv_path) as handle:
+        first_line = handle.readline()
+    header = None if _is_numeric_row(first_line) else 0
+    return pd.read_csv(csv_path, header=header)
 
 
 def get_stage_position(positions: pd.DataFrame, tile_index: int, z_index: int,
