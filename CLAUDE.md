@@ -171,7 +171,12 @@ To undo the deactivation, copy `db.xml.gz` back from the backup (`cp ../Fiji.app
   bash ./submit_all_jobs.sh -i <rawData> -c ./conv -s ./stitched -j <new Fiji>/fiji-java21.sh -n 2 -p ./prof -l <label>
   ```
   `<new Fiji>/fiji-java21.sh` is a symlink to `profiling/fiji_java21.sh`.
-- Test WP2 stage timing on a node, first with `timing_selftest.ijm` and then in a real stitch. So far it has only been tested locally: generation, the identity check, merging and fallback.
+- Confirm WP2 stage timing in a real stitch. The node self-test passed (2026-12-08), recording:
+  - 2 stage rows;
+  - all run-info fields: ImageJ 2.18.0/1.54p, Java 21.0.2 (Eclipse Adoptium, from `module load Java/21`, not Fiji's bundled Zulu 21.0.13.1), and `max_heap_bytes` 6442450944, i.e. 75% of the 8 GB `srun` limit, so the heap follows the cgroup limit;
+  - `ij_threads` 4.
+
+  Inside a SLURM allocation (here an interactive session), `slurm_job_id` and the file name take that job's ID.
 - Check the "missing plane" warnings (about 10,500 in the 2026-12-06 log), where Bio-Formats fell back to `TiffReader` for the plane count. The likely cause is how the converted OME-TIFFs' `TiffData` maps planes to TIFF pages. The 1050 setups turned out to be 525 tiles × 2 channels.
 - Find out why the stitch reads 112 GB from a 4 GB dataset. Repeated re-reads of the HDF5 during pairwise shifts and fusion are the likely cause.
 - Test the provisional and interim rows on a node by `scancel`-ing a running step. So far they've only been tested on Windows with `wait4` stubbed.
