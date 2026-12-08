@@ -97,6 +97,8 @@ An empty `exit_code` in `steps.csv` means the step is still running or was kille
     - The header is never used for column names. The files have **6 columns** (`1,1,19.79858,6.87695,19.798711,6.876459`; the code uses columns 2 and 3). With a header of fewer names than that, pandas turns the extra leading columns into the index and shifts every column.
     - This shifting bit the first version of the fix (`header=0`) in an HPC test: tile 1 got `19798.711` instead of `19798.58`.
   - Tested locally in the pixi env with 6-column data: no header, a 4-name header, a 6-name header and a quoted header all give the reference positions.
+  - Confirmed on the HPC (2026-12-08): with a header added, section 0001 tile 1 gave `X=19798.58, Y=-6876.95` and tile 300 gave `X=11074.436, Y=-6876.95`, identical to the header-less file.
+  - The real headers have 6 names (`positionArray_1..6`, e.g. section 0002), so `header=0` would also have worked on this data. `skiprows` is used anyway, because it doesn't depend on the header's width.
   - This is a bug fix to an upstream file, not a profiling hook, so it should go upstream as well, keeping the fork's diff to hooks.
 
 - First stitch attempts exited 0 with no output: the Fiji at `-j` had no working BigStitcher (an old `spim.fiji` plugin crashed with `VerifyError`; later, BigStitcher jars compiled for Java 21 couldn't load under Java 1.8). Fiji exits 0 even after macro errors, so only the presence of fused output shows success (WP3).
@@ -172,6 +174,12 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 - **Run-to-run difference:** the fused TIFFs were 4,889,677,711 bytes, against 4,864,931,598 in job 65927549. The fused bounding box differs slightly between runs, so outputs aren't byte-identical.
 
 To undo the deactivation, copy `db.xml.gz` back from the backup (`cp ../Fiji.app.bak-2026-12-07/db.xml.gz Fiji.app/`), then check that `list-update-sites | grep -v DISABLED` shows ImageJ, Fiji, Java-8 and BigStitcher again.
+
+**20-section baseline run (acceptance criterion 2, started 2026-12-08):**
+- **Sections:** brain `delaune_220501_hml_old_young_female_male`, 20 sections spread evenly: `-n` indices 8, 21, …, 255, every 13th of the sorted subdirectories.
+- **Batches:** batch 1 is `-n 8,21,34,47,60`; the other 15 follow once batch 1's stage rows check out.
+- **Settings:** `-x`, `-p ./prof_brain`, `-c ./conv -s ./stitched` on `/nemo/stp`. `/tmp` and `$TMPDIR` are node-local (`/dev/mapper/system-tmp`), so they can't hold `-c` or `-s`: conversion and stitch run on different nodes.
+- **Outputs:** converted and stitched outputs are temporary, deleted after the run. Only `prof_brain` is kept.
 
 **Still open:**
 - The Fiji install is fixed (see "Working install" above). The old `Fiji.app` and `Fiji.app.bak-2026-12-07` are no longer needed for profiling.
