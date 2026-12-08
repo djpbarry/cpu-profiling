@@ -180,6 +180,15 @@ To undo the deactivation, copy `db.xml.gz` back from the backup (`cp ../Fiji.app
 - **Batches:** batch 1 is `-n 8,21,34,47,60`; the other 15 follow once batch 1's stage rows check out.
 - **Settings:** `-x`, `-p ./prof_brain`, `-c ./conv -s ./stitched` on `/nemo/stp`. `/tmp` and `$TMPDIR` are node-local (`/dev/mapper/system-tmp`), so they can't hold `-c` or `-s`: conversion and stitch run on different nodes.
 - **Outputs:** converted and stitched outputs are temporary, deleted after the run. Only `prof_brain` is kept.
+- **Batch 1 results (stitch jobs 65971645, 65971731, 65971826, 65971915, 65971925):** 3 of 5 sections fused (0020, 0033, 0059).
+  - **The two failures:**
+    - BigStitcher's global optimisation failed in 0007 (final avg error 920 px) and 0046 (491 px).
+    - The fused bounding box blew up to 58213 × 44055 × 7 and 35575 × 70065 × 6, against about 18300 × 20100–21900 × 6 normally.
+    - Fusion then threw `RuntimeException: Number of elements in ArrayImg too big … > 2147483647` within 1–8 s.
+    - Fiji still exited 0, so `steps.csv` shows exit 0 with no error (WP3).
+    - This is the pipeline's real behaviour on this data with upstream parameters, not a profiling problem. The sections are kept as failures in the data.
+    - `-x` correctly kept their converted tiles (no fused output).
+  - **Stage timings (WP2) on the good sections:** `define_resave` ~530–560 s, `pairwise_shifts` ~27–29 s, `filter` <1 s, `optimize` ~245–266 s, `fusion` ~221–224 s. The failed sections spent 290–400 s in `optimize`.
 
 **Still open:**
 - The Fiji install is fixed (see "Working install" above). The old `Fiji.app` and `Fiji.app.bak-2026-12-07` are no longer needed for profiling.
@@ -188,7 +197,7 @@ To undo the deactivation, copy `db.xml.gz` back from the backup (`cp ../Fiji.app
   bash ./submit_all_jobs.sh -i <rawData> -c ./conv -s ./stitched -j <new Fiji>/fiji-java21.sh -n 2 -p ./prof -l <label>
   ```
   `<new Fiji>/fiji-java21.sh` is a symlink to `profiling/fiji_java21.sh`.
-- Confirm WP2 stage timing in a real stitch. The node self-test passed (2026-12-08), recording:
+- WP2 stage timing is confirmed in real stitches (batch 1, 2026-12-08). Before that, the node self-test passed (2026-12-08), recording:
   - 2 stage rows;
   - all run-info fields: ImageJ 2.18.0/1.54p, Java 21.0.2 (Eclipse Adoptium, from `module load Java/21`, not Fiji's bundled Zulu 21.0.13.1), and `max_heap_bytes` 6442450944, i.e. 75% of the 8 GB `srun` limit, so the heap follows the cgroup limit;
   - `ij_threads` 4.
