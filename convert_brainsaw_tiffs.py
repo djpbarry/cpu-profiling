@@ -33,13 +33,16 @@ def load_positions(csv_path: Path) -> pd.DataFrame:
     """Read tilePositions.csv, with or without a header row.
 
     mat_to_csv.py writes no header, but some BrainSaw exports start with one
-    (positionArray_1,...,positionArray_4). Either way, columns are used by
-    position and row N is tile N+1, so a header row is skipped, never read as a tile.
+    (positionArray_1,...). Either way, columns are used by position and row N is
+    tile N+1, so a header row is skipped and the rest is read exactly as a
+    header-less file. The header is never used for column names: if it has
+    fewer names than the data has columns, pandas would turn the extra leading
+    columns into the index and shift every column.
     """
     with open(csv_path) as handle:
         first_line = handle.readline()
-    header = None if _is_numeric_row(first_line) else 0
-    return pd.read_csv(csv_path, header=header)
+    skip = 0 if _is_numeric_row(first_line) else 1
+    return pd.read_csv(csv_path, header=None, skiprows=skip)
 
 
 def get_stage_position(positions: pd.DataFrame, tile_index: int, z_index: int,

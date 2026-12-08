@@ -93,7 +93,11 @@ An empty `exit_code` in `steps.csv` means the step is still running or was kille
   - The section's file had a header row (`positionArray_1..4`). Under upstream's `header=None` read, tile 1 crashes, and every other tile silently gets its neighbour's position.
   - Dave removed that header, keeping a backup alongside as `tilePositions.with_header.csv.bak`.
   - The brain `delaune_220501_hml_old_young_female_male` has 262 sections of 525 tiles each, 1.9 TB raw, and 261 of its CSVs have the header. These files match the pipeline before commit `ab333b1` (2026-07-17), which read columns by name. That commit switched to `header=None`, to match `mat_to_csv.py`, which writes no header.
-  - **Fix (2026-12-08):** `convert_brainsaw_tiffs.py` `load_positions` now checks the first line and skips it as a header if it isn't numeric. Header-less files are read exactly as before. This is a bug fix to an upstream file, not a profiling hook, so it should go upstream as well, keeping the fork's diff to hooks. It was tested locally in the pixi env with synthetic CSVs: no header, a `positionArray` header and a quoted header.
+  - **Fix (2026-12-08):** `convert_brainsaw_tiffs.py` `load_positions` now checks the first line. If it isn't numeric, the line is skipped (`skiprows=1`), and the rest is read with `header=None` exactly as before.
+    - The header is never used for column names. The files have **6 columns** (`1,1,19.79858,6.87695,19.798711,6.876459`; the code uses columns 2 and 3). With a header of fewer names than that, pandas turns the extra leading columns into the index and shifts every column.
+    - This shifting bit the first version of the fix (`header=0`) in an HPC test: tile 1 got `19798.711` instead of `19798.58`.
+  - Tested locally in the pixi env with 6-column data: no header, a 4-name header, a 6-name header and a quoted header all give the reference positions.
+  - This is a bug fix to an upstream file, not a profiling hook, so it should go upstream as well, keeping the fork's diff to hooks.
 
 - First stitch attempts exited 0 with no output: the Fiji at `-j` had no working BigStitcher (an old `spim.fiji` plugin crashed with `VerifyError`; later, BigStitcher jars compiled for Java 21 couldn't load under Java 1.8). Fiji exits 0 even after macro errors, so only the presence of fused output shows success (WP3).
 
@@ -182,7 +186,10 @@ To undo the deactivation, copy `db.xml.gz` back from the backup (`cp ../Fiji.app
   - `ij_threads` 4.
 
   Inside a SLURM allocation (here an interactive session), `slurm_job_id` and the file name take that job's ID.
-- Check the "missing plane" warnings (about 10,500 in the 2026-12-06 log), where Bio-Formats fell back to `TiffReader` for the plane count. The likely cause is how the converted OME-TIFFs' `TiffData` maps planes to TIFF pages. The 1050 setups turned out to be 525 tiles × 2 channels.
+- "Missing plane" warnings (about 10,500 in the 2026-12-06 log, 29,450 in job 65927549), where Bio-Formats falls back to `TiffReader` for the plane count. The 1050 setups turned out to be 525 tiles × 2 channels.
+  - **Likely cause (upstream, found 2026-12-08):** each conversion logs `UserWarning: Unrecognized fields for type ...TiffData: {'the_z','the_t','the_c'}` and `...Pixels: {'tiff_data'}`. So `ome_types` silently drops all the TiffData that `build_ome_metadata` builds, and the converted tiles carry no plane-to-IFD mapping.
+  - The `ome_types` field names are probably `tiff_data_blocks` and `first_z`/`first_c`/`first_t` (not yet checked against the installed version).
+  - Dave has deprioritised this: it doesn't affect the profiling numbers. A fix would be upstream's.
 - Find out why the stitch reads 112 GB from a 4 GB dataset. Repeated re-reads of the HDF5 during pairwise shifts and fusion are the likely cause.
 - Test the provisional and interim rows on a node by `scancel`-ing a running step. So far they've only been tested on Windows with `wait4` stubbed.
 - Job 65927549 left no profiling row. Take its figures from sacct, and the real stitch end (12:24:38) from the log. Its log has 29,450 "missing plane" warnings, and no macro errors or exceptions.
