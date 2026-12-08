@@ -65,6 +65,8 @@ An empty `exit_code` in `steps.csv` means the step is still running or was kille
 
 **HPC findings from the first smoke test (2026-12-06, one 525-tile section, jobs 65849703/65849704):**
 - `python3` on the nodes was 3.13.1, but that came from Dave's conda `(base)` env on `PATH`, not a system Python: profiling relies on it being active in jobs.
+- **Why `python3` is your conda one (my reading of SLURM's docs, consistent with what we saw):** `submit_all_jobs.sh` uses `--export=VAR=...` lists without `ALL`, which makes SLURM imply `--get-user-env`. Each job then rebuilds the user's login environment on its node (a login shell, with a time limit) instead of inheriting the submission shell's environment. That's why jobs get conda `(base)`.
+- **Gotcha, seen 2026-12-08 on array 65932704:** when that rebuild times out, SLURM requeues the task and holds it. `squeue` then shows `(user env retrieval failed requeued held)`, which happened to 2 of 525 tasks. Release them with `scontrol release <jobid>_<task>`; the stitch's `afterok` waits until then. Upstream behaves the same way. The rebuild happens before `wrap.py` starts, so it isn't counted in `wall_s`.
 - `/proc/self/io` is readable, but `fs_read_bytes`/`fs_write_bytes` are ~0 on nemo (network FS): use `io_rchar`/`io_wchar` for I/O volume.
 - With `--ntasks=1` and no `--cpus-per-task`, SLURM still allocated 2 CPUs to conversion tasks (`--mem=4G`) and 6 to the stitch (`--mem=128G`), apparently scaled with memory; `affinity_cpus` equalled `alloc_cpus` in every row, so cgroups confine jobs to their allocation.
 - `wall_s` is ~10 s below sacct `Elapsed` (module load and job start-up); stitch `max_rss_mb` (696) agreed with sacct `MaxRSS` (711 MB).
