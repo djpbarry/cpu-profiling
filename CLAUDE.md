@@ -103,22 +103,28 @@ Inference, supported by the fresh install below but not yet confirmed: the insta
 
 So this download is also the Java-8 ("stable") distribution, which supports the inference above. Adding the BigStitcher site would recreate the same broken mix. Its `fiji.toml` options match `fiji_java21.sh` for Linux x64; the `java-version-minimum=1.8` and `recommended=1.8.0_172` values appear in it too, so they don't identify which distribution it is.
 
+**Working install: Fiji "Latest" (2026-12-08).** This is the Fiji used for profiling runs from now on.
+- **Download:** `fiji-latest-linux64-jdk.zip` from `https://downloads.imagej.net/fiji/archive/latest/20261123-0817/`. Its SHA-256 matched the published `.sha256`.
+- **Location:** unzipped to `/nemo/stp/lm/working/barryd/hpc/fiji-latest-20261123/Fiji`. It unpacks to `Fiji/`, not `Fiji.app/`.
+- **Java:** the zip bundles Zulu JDK 21.0.13.1 in `java/linux64/`. `fiji_java21.sh` still uses `module load Java/21` instead.
+- **Update sites:** it ships with **Fiji-Latest** (`https://sites.imagej.net/Fiji/`) as the only active site, with no Java-8 site. BigStitcher (`https://sites.imagej.net/BigStitcher/`) was then added and `update` run. That only installed a few extras; the BigStitcher jars came from Fiji-Latest.
+- **Versions:** ImageJ 2.18.0/1.54p, BigStitcher 3.0.8, multiview-reconstruction 9.0.11, bigdataviewer-core 10.6.11 and n5 4.0.1 (which contains `DataCodecInfo`). There is no `bigdataviewer_fiji` jar in `plugins/`.
+- **BigStitcher site versions:** the site offers BigStitcher 3.1.2, multiview-reconstruction 10.0.1 and bigdataviewer-core 10.6.12, but `list-not-uptodate` reported nothing to update after the site was added. So this install uses Fiji-Latest's own consistent set.
+- **`SPIM_Registration`:** Fiji-Latest still ships `plugins/SPIM_Registration-5.0.26.jar`, and it again shadowed `Define Multi-View Dataset`. It was moved to `/nemo/stp/lm/working/barryd/hpc/Fiji-disabled-jars/`.
+- **Check:** `check_fiji.ijm` then showed all five commands as `net.preibisch.*`.
+- **Harmless log noise:** an `[INFO] Overriding BigStitcher` line at start-up, and a `java.util.prefs` warning about a removed `cellCounter` prefs file.
+- **Lesson:** the Fiji "stable" download (the one installed as `Fiji.app` on 2026-12-06 and 07) is the Java-8 distribution and can't run current BigStitcher. Use "latest".
+
 To undo the deactivation, copy `db.xml.gz` back from the backup (`cp ../Fiji.app.bak-2026-12-07/db.xml.gz Fiji.app/`), then check that `list-update-sites | grep -v DISABLED` shows ImageJ, Fiji, Java-8 and BigStitcher again.
 
 **Still open:**
-- Fix the Fiji install. Deactivating Java-8 alone doesn't work (see above): don't run `update` while ImageJ, Fiji and BigStitcher are the only active sites. First restore `db.xml.gz` from the backup. Then choose one of:
-  - **Fresh install (recommended):** download the current Java 21 ("Latest") Linux x64 Fiji into a new directory, enable only the BigStitcher site on top of its defaults, update, and symlink `fiji-java21.sh` into it. `fiji_java21.sh` already handles the glibc limit of its launcher.
-  - **Repair this install:** enable `Fiji-Latest` and preview again with `list-not-uptodate`. How Fiji-Latest, Java-8 and the old `ImageJ`/`Fiji` sites rank against each other is unknown, so the result could still be a mix.
-
-  Either way, afterwards:
-  - rerun `check_fiji.ijm` (all five commands should be `net.preibisch.*`);
-  - check there is a single `n5-4.x` jar, and no `bigdataviewer_fiji` or `SPIM_Registration` jar in `plugins/`;
-  - record the Fiji/BigStitcher versions the profiling runs use.
-- Rerun the stitch, after deleting the partial `.h5`:
+- The Fiji install is fixed (see "Working install" above). The old `Fiji.app` and `Fiji.app.bak-2026-12-07` are no longer needed for profiling.
+- Rerun the stitch on the new install, after deleting the partial `.h5`:
   ```
-  bash ./submit_all_jobs.sh -i <rawData> -c ./conv -s ./stitched -j <Fiji.app>/fiji-java21.sh -n 2 -p ./prof -l <label>
+  bash ./submit_all_jobs.sh -i <rawData> -c ./conv -s ./stitched -j <new Fiji>/fiji-java21.sh -n 2 -p ./prof -l <label>
   ```
-  `<Fiji.app>/fiji-java21.sh` is a symlink to `profiling/fiji_java21.sh`.
+  `<new Fiji>/fiji-java21.sh` is a symlink to `profiling/fiji_java21.sh`.
+- Record the Fiji, BigStitcher and Java versions in each profiling run, because in-place updates can change them between runs.
 - Once the dataset XML exists, check why BigStitcher reported `setup 1 / 1050` for 525 tiles, and why it logged about 10,500 "missing plane" warnings, with Bio-Formats falling back to `TiffReader` for the plane count. The likely cause is how the converted OME-TIFFs' `TiffData` maps planes to TIFF pages, which may make each file look like two views.
 - `io_rchar` (39 GB) is about 11× the section's 3.58 GB of converted input. Explain why once a stitch completes.
 
