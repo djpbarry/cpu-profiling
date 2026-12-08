@@ -17,6 +17,21 @@ command's exit status, so SLURM dependencies (afterok) behave as before. If
 recording fails, a warning goes to stderr and the step's exit status is still
 returned. A failed step still gets a row, with exit_code and error filled in.
 
+A step killed from outside still leaves a row. On scancel, the SLURM time limit
+or an out-of-memory kill, SLURM signals every process in the job. The batch
+script's bash then exits, and SLURM kills whatever is left, which may include
+this wrapper before it can write its final row. So the row is written three
+times, each write replacing the last:
+  1. when the step starts: identity, allocation, start_utc, input_bytes and
+     error "incomplete: ...". exit_code is empty.
+  2. if the wrapper receives SIGTERM, SIGINT or SIGHUP: end_utc and wall_s up
+     to the signal, and the error names the signal. This is written before the
+     signal is forwarded. The CPU, memory and I/O columns stay empty, because
+     they come from reaping the child.
+  3. when the command ends: the full row, as described below.
+A row with an empty exit_code therefore means the step never finished
+normally, or is still running.
+
 What is measured, for the command and all its descendants that it waited for:
   wall_s           elapsed time of the command (monotonic clock)
   user_s, sys_s    CPU time, from wait4() rusage
@@ -137,17 +152,29 @@ def path_bytes(paths):
     return total
 
 
-def run_command(command):
-    """Run command, wait for it with wait4, return (exit_code, rusage, error, wall_s, signal_received)."""
+def run_command(command, on_signal=None):
+    """Run command, wait for it with wait4, return (exit_code, rusage, error, wall_s, signal_received).
+
+    on_signal(signum, elapsed_s), if given, is called on the first SIGTERM,
+    SIGINT or SIGHUP, before the signal is forwarded to the child.
+    """
     received = {"signal": None}
     proc_holder = {"pid": None}
+    start = time.monotonic()
 
     def forward(signum, _frame):
         # SLURM sends SIGTERM to every process in the job at its time limit or
-        # on scancel; the child usually gets it directly too. Forward it in case
-        # not, and remember it so the row says why the step ended. Don't call
-        # Popen.poll() here: it would reap the child and lose its rusage.
+        # on scancel; the child usually gets it directly too. Record the signal
+        # first, because SLURM may kill this wrapper soon after (see module
+        # docstring). Then forward it in case the child didn't get it. Don't
+        # call Popen.poll() here: it would reap the child and lose its rusage.
+        first = received["signal"] is None
         received["signal"] = signum
+        if first and on_signal is not None:
+            try:
+                on_signal(signum, time.monotonic() - start)
+            except Exception:
+                pass  # recording must never get in the way of the step
         if proc_holder["pid"] is not None:
             try:
                 os.kill(proc_holder["pid"], signum)
@@ -157,7 +184,6 @@ def run_command(command):
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, forward)
 
-    start = time.monotonic()
     try:
         proc = subprocess.Popen(command)
     except OSError as exc:
@@ -237,9 +263,27 @@ def main(argv=None):
     except Exception as exc:  # profiling must never stop the step from running
         print("profiling/wrap.py: warning: {}".format(exc), file=sys.stderr)
 
+    def record(stage):
+        try:
+            return write_row(args.profile_dir, row)
+        except Exception as exc:
+            print("profiling/wrap.py: warning: could not record {} profile row: {}".format(stage, exc),
+                  file=sys.stderr)
+            return None
+
+    def on_signal(signum, elapsed_s):
+        # Interim row: SLURM may kill the wrapper before the command ends.
+        row.update(end_utc=utc_now(), wall_s="{:.3f}".format(elapsed_s),
+                   error="incomplete: wrapper received {} (scancel, SLURM time limit or "
+                         "out-of-memory kill?); no CPU/memory figures".format(
+                             signal.Signals(signum).name))
+        record("interim")
+
     io_before = read_proc_io()
     row["start_utc"] = utc_now()
-    exit_code, rusage, error, wall_s, _signal = run_command(command)
+    row["error"] = "incomplete: step started but no end record (still running, or killed before it finished?)"
+    record("provisional")
+    exit_code, rusage, error, wall_s, _signal = run_command(command, on_signal)
     row["end_utc"] = utc_now()
     io_after = read_proc_io()
 

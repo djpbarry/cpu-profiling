@@ -45,7 +45,9 @@ def main(argv=None):
         writer.writerows(rows)
     os.replace(tmp, out_path)
     failed = sum(1 for row in rows if row.get("exit_code") not in ("0", ""))
-    print("Wrote {} rows ({} failed) to {}".format(len(rows), failed, out_path))
+    # wrap.py leaves exit_code empty until the step ends: still running, or killed.
+    incomplete = sum(1 for row in rows if row.get("exit_code", "") == "")
+    print("Wrote {} rows ({} failed, {} incomplete) to {}".format(len(rows), failed, incomplete, out_path))
     return 0
 
 

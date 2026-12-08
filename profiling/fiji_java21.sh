@@ -10,7 +10,7 @@
 # Usage: point submit_all_jobs.sh -j at this script (or a symlink to it). It
 # accepts the arguments run_bigstitcher.sh passes to Fiji:
 #     fiji_java21.sh --headless -macro <file> <args>
-# and execs java, so Fiji's exit status (and profiling/wrap.py's measurements)
+# (run as ImageJ `-batch <file> <args>`, so Fiji exits when the macro ends) and execs java, so Fiji's exit status (and profiling/wrap.py's measurements)
 # apply to the JVM itself.
 #
 # Finding Fiji: FIJI_DIR if set, else the directory this script was invoked
@@ -129,13 +129,16 @@ jvm_opts=(
 
 # --- Arguments ---
 # Jaunch consumes --headless (headless mode comes from -Djava.awt.headless above).
-# It would also add `-batch`, but ImageJ then reads the next argument as the
-# macro file, so `-batch -macro <file>` looks for a macro named "-macro"
-# (seen on the HPC 2026-12-06). The old launcher passed `-macro <file> <args>`
-# without -batch, which works, so -batch is left out.
+# ImageJ's `-batch <file> [arg]` runs the macro and then exits the JVM. `-macro`
+# runs it but leaves the JVM running, so the job would hang until `timeout`
+# (seen on the HPC 2026-12-08: fusion finished, then the job sat idle). Jaunch
+# would add `-batch` in front of `-macro`, but ImageJ then reads "-macro" as the
+# macro's file name (seen 2026-12-06). So, as the old launcher did in headless
+# mode, `-macro` is replaced by `-batch`.
 app_args=()
 for arg in "$@"; do
     [ "$arg" = "--headless" ] && continue
+    [ "$arg" = "-macro" ] && arg="-batch"
     app_args+=("$arg")
 done
 

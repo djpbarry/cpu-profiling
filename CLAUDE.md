@@ -46,6 +46,13 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
 
 **`profiling/wrap.py` (WP1):** runs the step command as a child, waits with `wait4()`, and exits with the child's status (signal deaths as 128+N), so `afterok` dependencies behave as before. It must run under the nodes' system `python3` (standard library only, Python ≥ 3.6, Linux only) so it doesn't depend on pixi. It never stops a step from running: if recording fails it warns on stderr. It writes one CSV per step to `<profile_dir>/steps/<section>__<step>__<jobid>[_<taskid>].csv` (atomically, via a temp file), never to one shared file, because concurrent appends from array tasks aren't safe on network filesystems.
 
+Each step's row is written three times, because SLURM can kill the wrapper. On `scancel`, the time limit or an out-of-memory kill, SLURM sends SIGTERM to every process in the job. The batch script's `bash` exits at once, and SLURM then kills what's left, which can include `wrap.py`. This happened to job 65927549 (2026-12-08), which left no row. The three writes:
+1. **Provisional row at start:** `exit_code` empty, `error` = `incomplete: ...`.
+2. **Interim row on the first SIGTERM/SIGINT/SIGHUP,** written before forwarding the signal. It adds `end_utc` and `wall_s` up to the signal. The CPU, memory and I/O columns stay empty, because they only come from reaping the child.
+3. **Full row** when the command ends.
+
+An empty `exit_code` in `steps.csv` means the step is still running or was killed. `collect_steps.py` counts these as "incomplete".
+
 `steps.csv` columns:
 - identity: `section`, `step` (`positions`/`convert`/`stitch`), `slurm_job_id`, `array_job_id`, `array_task_id`, `node`
 - allocation: `alloc_cpus` (`SLURM_CPUS_PER_TASK`, else `SLURM_JOB_CPUS_PER_NODE`), `affinity_cpus` (CPUs the process may actually use; compare with `alloc_cpus` to see cgroup confinement), `req_mem_gb`
@@ -68,7 +75,7 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
 
 **Fiji / Java on the nodes (`profiling/fiji_java21.sh`):** current BigStitcher (3.1.2, multiview-reconstruction 10.0.1, ImageJ 1.54p in the Fiji installed 2026-12-06) needs Java 21. The old `ImageJ-linux64` launcher can't start Java 9+, and the new `fiji-linux-x64` (Jaunch) needs glibc ≥ 2.34, which the `ncpu` nodes lack. `profiling/fiji_java21.sh` builds the java command `fiji-linux-x64` would (from Fiji's `config/jaunch/fiji.toml`, Linux x64, headless), loads `Java/21` itself (overriding `run_bigstitcher.sh`'s `Java/1.8`), and `exec`s java, so no upstream script changes. It takes the same `--headless -macro <file> <args>` arguments; finds Fiji from `FIJI_DIR` or the directory it's invoked from (so symlink it into `Fiji.app` and point `-j` at the symlink, since `FIJI_DIR` isn't in the jobs' `--export` list); heap is `FIJI_HEAP` or `-XX:MaxRAMPercentage=75` of the job's cgroup limit (Jaunch would use 75% of node RAM); `--dry-run` prints the command. `profiling/check_fiji.ijm` prints which class each BigStitcher command resolves to. This differs from upstream's environment (Java 8 + old launcher), so record which Fiji/BigStitcher version every profiling run used.
 
-Confirmed on a node (2026-12-06): `fiji_java21.sh` starts Fiji (ImageJ 2.16.0/1.54p) under Java 21. Jaunch's headless `-batch` argument must *not* be passed (ImageJ then treats `-macro` as the macro file name). A `JavaScriptScriptLanguage` "Cannot create plugin" error at start-up is harmless (no JavaScript engine in Java 15+).
+Confirmed on a node (2026-12-06): `fiji_java21.sh` starts Fiji (ImageJ 2.16.0/1.54p) under Java 21. `-batch` must not be put *in front of* `-macro` (ImageJ then treats `-macro` as the macro file name). Instead, `-macro` is replaced by `-batch`, so ImageJ exits when the macro ends (see "First successful stitch"). A `JavaScriptScriptLanguage` "Cannot create plugin" error at start-up is harmless (no JavaScript engine in Java 15+).
 
 **Fiji gotcha: `plugins/SPIM_Registration-5.0.26.jar`**, still shipped with current Fiji, registers `Define Multi-View Dataset` to the old `spim.fiji.plugin.Define_Multi_View_Dataset`, which takes precedence over multiview-reconstruction's current plugin and crashes. Move it out of `Fiji.app` (Dave moved it to `../Fiji-disabled-jars/`). The Fiji updater may restore it: re-run `check_fiji.ijm` after any update, and expect all five commands to resolve to `net.preibisch.*`.
 
@@ -115,6 +122,11 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 - **Harmless log noise:** an `[INFO] Overriding BigStitcher` line at start-up, and a `java.util.prefs` warning about a removed `cellCounter` prefs file.
 - **Lesson:** the Fiji "stable" download (the one installed as `Fiji.app` on 2026-12-06 and 07) is the Java-8 distribution and can't run current BigStitcher. Use "latest".
 
+**First successful stitch (2026-12-08, job 65927549, new Fiji, `-p ./prof2`):**
+- **Output:** all macro steps ran. The run wrote `<section>_dataset.h5` (4.23 GB), `<section>_dataset.xml` (plus `~1`–`~3` backups) and two fused stacks, `fused_fused_tp_0_ch_0.tif` and `fused_fused_tp_0_ch_1.tif`, each 4.86 GB (18756 × 21615 × 6 z, 16-bit). The log ended with `DONE.` at 12:24:38.
+- **1050 setups:** the two fused channels explain the 1050 setups. 525 tiles × 2 channels = 1050 views, so the count is not a bug.
+- **Hang:** the JVM then stayed alive after the macro finished, and the job sat idle until `timeout`. The cause was that `fiji_java21.sh` passed `-macro`, which doesn't exit ImageJ. It now passes `-batch <file> <arg>`, which does (fixed 2026-12-08, not yet tested on a node). As a result, this run's `wall_s` includes the idle time; use the log timestamps for the real stitch time.
+
 To undo the deactivation, copy `db.xml.gz` back from the backup (`cp ../Fiji.app.bak-2026-12-07/db.xml.gz Fiji.app/`), then check that `list-update-sites | grep -v DISABLED` shows ImageJ, Fiji, Java-8 and BigStitcher again.
 
 **Still open:**
@@ -125,7 +137,10 @@ To undo the deactivation, copy `db.xml.gz` back from the backup (`cp ../Fiji.app
   ```
   `<new Fiji>/fiji-java21.sh` is a symlink to `profiling/fiji_java21.sh`.
 - Record the Fiji, BigStitcher and Java versions in each profiling run, because in-place updates can change them between runs.
-- Once the dataset XML exists, check why BigStitcher reported `setup 1 / 1050` for 525 tiles, and why it logged about 10,500 "missing plane" warnings, with Bio-Formats falling back to `TiffReader` for the plane count. The likely cause is how the converted OME-TIFFs' `TiffData` maps planes to TIFF pages, which may make each file look like two views.
+- Check the "missing plane" warnings (about 10,500 in the 2026-12-06 log), where Bio-Formats fell back to `TiffReader` for the plane count. The likely cause is how the converted OME-TIFFs' `TiffData` maps planes to TIFF pages. The 1050 setups turned out to be 525 tiles × 2 channels.
+- Test the `-macro` → `-batch` fix in `fiji_java21.sh` on a node; Fiji should exit when the macro ends.
+- Test the provisional and interim rows on a node by `scancel`-ing a running step. So far they've only been tested on Windows with `wait4` stubbed.
+- Job 65927549 left no profiling row. Take its figures from sacct, and the real stitch end (12:24:38) from the log. Its log has 29,450 "missing plane" warnings, and no macro errors or exceptions.
 - `io_rchar` (39 GB) is about 11× the section's 3.58 GB of converted input. Explain why once a stitch completes.
 
 ## Conventions specific to this repo
