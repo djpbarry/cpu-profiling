@@ -16,6 +16,15 @@ profile=()
 [ -n "$PROFILE_DIR" ] && profile=(python3 ./profiling/wrap.py --profile-dir "$PROFILE_DIR"
     --section "$(basename "$INPUT_DIR")" --step stitch --input "$INPUT_DIR" --output "$OUTPUT_DIR" --)
 
-"${profile[@]}" timeout 119m "$FIJI_PATH" --headless -macro ./Run_BigStitcher.ijm "$INPUT_DIR,$OUTPUT_DIR"
+# Profiling hook (fork, WP2): with PROFILE_DIR set, run a copy of the macro generated
+# from Run_BigStitcher.ijm with stage timers added (same parameters), and record the
+# Fiji/Java versions. If that fails, or PROFILE_DIR is unset, the original macro runs.
+macro=./Run_BigStitcher.ijm
+if [ -n "$PROFILE_DIR" ]; then
+    timed=$(python3 ./profiling/stitch_setup.py --profile-dir "$PROFILE_DIR" \
+        --section "$(basename "$INPUT_DIR")" --macro "$macro" --fiji "$FIJI_PATH") && macro="$timed"
+fi
+
+"${profile[@]}" timeout 119m "$FIJI_PATH" --headless -macro "$macro" "$INPUT_DIR,$OUTPUT_DIR"
 
 exit 0

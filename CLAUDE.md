@@ -42,6 +42,7 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
 **Upstream files touched (all inert without `PROFILE_DIR`):**
 - `submit_all_jobs.sh`: `-p` flag; `$profile_export` appended to the three `--export` lists (empty string without `-p`).
 - `prepare_positions.sh`, `ome_convert.sh`, `run_bigstitcher.sh`: a `profile=()` array, set to a `profiling/wrap.py ... --` prefix only when `PROFILE_DIR` is set, placed in front of the step's command (`"${profile[@]}" <command>`). In `run_bigstitcher.sh` the prefix wraps the whole `timeout 119m fiji ...`, and the job still ends with `exit 0`.
+- `run_bigstitcher.sh` (WP2): `macro=./Run_BigStitcher.ijm`. Only when `PROFILE_DIR` is set, it's replaced with the path that `profiling/stitch_setup.py` prints, if that script succeeds. Fiji is called with `-macro "$macro"`, so without profiling the command is exactly upstream's.
 - Not instrumented: the optional cleanup job (an inline `--wrap` in `submit_all_jobs.sh`), and positions jobs skipped because `tilePositions.csv` already exists.
 
 **`profiling/wrap.py` (WP1):** runs the step command as a child, waits with `wait4()`, and exits with the child's status (signal deaths as 128+N), so `afterok` dependencies behave as before. It must run under the nodes' system `python3` (standard library only, Python ≥ 3.6, Linux only) so it doesn't depend on pixi. It never stops a step from running: if recording fails it warns on stderr. It writes one CSV per step to `<profile_dir>/steps/<section>__<step>__<jobid>[_<taskid>].csv` (atomically, via a temp file), never to one shared file, because concurrent appends from array tasks aren't safe on network filesystems.
@@ -52,6 +53,22 @@ Each step's row is written three times, because SLURM can kill the wrapper. On `
 3. **Full row** when the command ends.
 
 An empty `exit_code` in `steps.csv` means the step is still running or was killed. `collect_steps.py` counts these as "incomplete".
+
+**Stage timing and software record (`profiling/stitch_setup.py`, WP2):**
+- **The timed macro is generated, not hand-copied.** The plan asked for a copy of the macro, but a copy can drift from upstream's parameters. Instead, at stitch-job start, `stitch_setup.py` generates the timed macro from `Run_BigStitcher.ijm`:
+  - every line starting with `run("...")` is kept byte for byte, with a `getTime()` before it and a `profStage(...)` call after it;
+  - one `profRunInfo()` call goes after the last stage, followed by helper functions at the end of the file;
+  - every added line ends with `// [profiling]`, and the generator checks that removing those lines gives back the original;
+  - a `run(...)` call spanning several lines is refused. The script then exits 1, and the original macro runs untimed.
+- **Files written** (`<ident>` = `<section>__stitch__<jobid>`, the same name as the steps row):
+  - `macros/<ident>.ijm`: the macro that was actually run.
+  - `stages/<ident>.csv`: the macro appends one row as each stage ends, so a killed stitch keeps the stages it finished. Columns: `section, slurm_job_id, stage_index, stage` (`define_resave`, `pairwise_shifts`, `filter`, `optimize`, `fusion`; other commands get a slug of their name), `command, start_ms, end_ms` (epoch ms, from `getTime()`), `duration_s`. Each stage also prints `PROFILE_STAGE,<stage>,<ms>` to the job log.
+  - `runinfo/<ident>.csv` (key, value):
+    - written by Python before Fiji starts: launcher path and resolved path, Fiji dir, `n_jars`, the versions of key jars (BigStitcher, multiview-reconstruction, bigdataviewer-core, spim_data, n5, n5-hdf5, imglib2, ij, imagej, formats-api), `repo_commit` (read from `.git`) and `macro_source`;
+    - appended from inside Fiji after the last stage: `imagej_version`, `java_version`, `java_vendor`, `java_home`, `max_heap_bytes` (`IJ.maxMemory()`) and `ij_threads` (`call("ij.Prefs.getThreads")`). These are placed after the last stage, so if one of those calls fails it costs only those fields, not the stitch.
+  - `runinfo/<ident>_jars.txt`: every jar in `jars/` and `plugins/`.
+- **Merging:** `collect_steps.py` now also writes `stages.csv` and `runinfo.csv`.
+- **Self-test on a node:** generate from `profiling/timing_selftest.ijm` (two `run("Collect Garbage")` calls), run the result through the Fiji launcher, and check `stages/` and `runinfo/`.
 
 `steps.csv` columns:
 - identity: `section`, `step` (`positions`/`convert`/`stitch`), `slurm_job_id`, `array_job_id`, `array_task_id`, `node`
@@ -154,7 +171,7 @@ To undo the deactivation, copy `db.xml.gz` back from the backup (`cp ../Fiji.app
   bash ./submit_all_jobs.sh -i <rawData> -c ./conv -s ./stitched -j <new Fiji>/fiji-java21.sh -n 2 -p ./prof -l <label>
   ```
   `<new Fiji>/fiji-java21.sh` is a symlink to `profiling/fiji_java21.sh`.
-- Record the Fiji, BigStitcher and Java versions in each profiling run, because in-place updates can change them between runs.
+- Test WP2 stage timing on a node, first with `timing_selftest.ijm` and then in a real stitch. So far it has only been tested locally: generation, the identity check, merging and fallback.
 - Check the "missing plane" warnings (about 10,500 in the 2026-12-06 log), where Bio-Formats fell back to `TiffReader` for the plane count. The likely cause is how the converted OME-TIFFs' `TiffData` maps planes to TIFF pages. The 1050 setups turned out to be 525 tiles × 2 channels.
 - Find out why the stitch reads 112 GB from a 4 GB dataset. Repeated re-reads of the HDF5 during pairwise shifts and fusion are the likely cause.
 - Test the provisional and interim rows on a node by `scancel`-ing a running step. So far they've only been tested on Windows with `wait4` stubbed.

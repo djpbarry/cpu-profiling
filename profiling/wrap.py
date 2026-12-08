@@ -209,15 +209,24 @@ def run_command(command, on_signal=None):
     return exit_code, rusage, error, wall_s, received["signal"]
 
 
-def row_filename(section, step):
+def step_ident(section, step):
+    """File-name stem for one step run: <section>__<step>__<jobid>[_<taskid>].
+
+    Also used by stitch_setup.py, so a stitch's stages and run-info files share
+    the name of its steps row.
+    """
     job = os.environ.get("SLURM_ARRAY_JOB_ID") or os.environ.get("SLURM_JOB_ID")
     task = os.environ.get("SLURM_ARRAY_TASK_ID")
     if job:
         ident = "{}_{}".format(job, task) if task else job
     else:
-        ident = "local-{}-{}".format(socket.gethostname(), os.getpid())
+        ident = "local-{}-{}".format(socket.gethostname(), os.getppid())
     safe = lambda text: "".join(c if c.isalnum() or c in "-_." else "_" for c in text)
-    return "{}__{}__{}.csv".format(safe(section), safe(step), safe(ident))
+    return "{}__{}__{}".format(safe(section), safe(step), safe(ident))
+
+
+def row_filename(section, step):
+    return step_ident(section, step) + ".csv"
 
 
 def write_row(profile_dir, row):
