@@ -127,7 +127,23 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 **First successful stitch (2026-12-08, job 65927549, new Fiji, `-p ./prof2`):**
 - **Output:** all macro steps ran. The run wrote `<section>_dataset.h5` (4.23 GB), `<section>_dataset.xml` (plus `~1`–`~3` backups) and two fused stacks, `fused_fused_tp_0_ch_0.tif` and `fused_fused_tp_0_ch_1.tif`, each 4.86 GB (18756 × 21615 × 6 z, 16-bit). The log ended with `DONE.` at 12:24:38.
 - **1050 setups:** the two fused channels explain the 1050 setups. 525 tiles × 2 channels = 1050 views, so the count is not a bug.
-- **Hang:** the JVM then stayed alive after the macro finished, and the job sat idle until `timeout`. The cause was that `fiji_java21.sh` passed `-macro`, which doesn't exit ImageJ. It now passes `-batch <file> <arg>`, which does (fixed 2026-12-08, not yet tested on a node). As a result, this run's `wall_s` includes the idle time; use the log timestamps for the real stitch time.
+- **Hang:** the JVM then stayed alive after the macro finished, and the job sat idle until `timeout`. The cause was that `fiji_java21.sh` passed `-macro`, which doesn't exit ImageJ. It now passes `-batch <file> <arg>`, which does (fixed 2026-12-08, confirmed in job 65932705). As a result, this run's `wall_s` includes the idle time; use the log timestamps for the real stitch time.
+
+**First clean end-to-end profile (2026-12-08):** jobs 65932704 (conversion array) and 65932705 (stitch), `-p ./prof3`. One 525-tile, 2-channel section, on the new Fiji with the `-batch` fix. Before the run, the conversion and stitch outputs were cleared. The positions step was skipped because `tilePositions.csv` already exists. All 526 rows had exit 0, none timed out and none were incomplete.
+
+| | Conversion (525 tasks, 51 nodes) | Stitch |
+|---|---|---|
+| Allocation | 2 CPUs, 4 GB per task | 6 CPUs, 128 GB |
+| Wall | median 23 s (13–39 s) | 1709 s (28.5 min) |
+| CPU (user + sys) | median 4.6 s; ~10% of allocation | 3033 s; ~30% of allocation (~1.8 cores) |
+| Peak RSS | ~245 MB | 25.5 GB (20% of request) |
+| Core-h allocated / used | 6.79 / 0.69 | 2.85 / 0.84 |
+| `io_rchar` | 147 MB per task | 112 GB (31× the 3.58 GB input) |
+| Output | 6.8 MB per tile, 3.58 GB total | 14.0 GB (`.h5` 4.23 GB + 2 × 4.89 GB fused) |
+
+- **Per section:** about 9.6 core-h allocated against about 1.5 used, and about 17.6 GB written to scratch. The 7.68 GB of raw input is only read.
+- **Exit and timing:** Fiji exited one second after the last fused TIFF was saved (14:45:20), so the `-batch` fix works. Two conversion tasks were held by the env-retrieval failure. Releasing them let them finish, but they delayed the stitch start from about 13:40 to 14:16.
+- **Run-to-run difference:** the fused TIFFs were 4,889,677,711 bytes, against 4,864,931,598 in job 65927549. The fused bounding box differs slightly between runs, so outputs aren't byte-identical.
 
 To undo the deactivation, copy `db.xml.gz` back from the backup (`cp ../Fiji.app.bak-2026-12-07/db.xml.gz Fiji.app/`), then check that `list-update-sites | grep -v DISABLED` shows ImageJ, Fiji, Java-8 and BigStitcher again.
 
@@ -140,10 +156,9 @@ To undo the deactivation, copy `db.xml.gz` back from the backup (`cp ../Fiji.app
   `<new Fiji>/fiji-java21.sh` is a symlink to `profiling/fiji_java21.sh`.
 - Record the Fiji, BigStitcher and Java versions in each profiling run, because in-place updates can change them between runs.
 - Check the "missing plane" warnings (about 10,500 in the 2026-12-06 log), where Bio-Formats fell back to `TiffReader` for the plane count. The likely cause is how the converted OME-TIFFs' `TiffData` maps planes to TIFF pages. The 1050 setups turned out to be 525 tiles × 2 channels.
-- Test the `-macro` → `-batch` fix in `fiji_java21.sh` on a node; Fiji should exit when the macro ends.
+- Find out why the stitch reads 112 GB from a 4 GB dataset. Repeated re-reads of the HDF5 during pairwise shifts and fusion are the likely cause.
 - Test the provisional and interim rows on a node by `scancel`-ing a running step. So far they've only been tested on Windows with `wait4` stubbed.
 - Job 65927549 left no profiling row. Take its figures from sacct, and the real stitch end (12:24:38) from the log. Its log has 29,450 "missing plane" warnings, and no macro errors or exceptions.
-- `io_rchar` (39 GB) is about 11× the section's 3.58 GB of converted input. Explain why once a stitch completes.
 
 ## Conventions specific to this repo
 
