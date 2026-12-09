@@ -43,6 +43,7 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
 - `submit_all_jobs.sh`: `-p` flag; `$profile_export` appended to the three `--export` lists (empty string without `-p`).
 - `prepare_positions.sh`, `ome_convert.sh`, `run_bigstitcher.sh`: a `profile=()` array, set to a `profiling/wrap.py ... --` prefix only when `PROFILE_DIR` is set, placed in front of the step's command (`"${profile[@]}" <command>`). In `run_bigstitcher.sh` the prefix wraps the whole `timeout 119m fiji ...`, and the job still ends with `exit 0`.
 - `run_bigstitcher.sh` (WP2): `macro=./Run_BigStitcher.ijm`. Only when `PROFILE_DIR` is set, it's replaced with the path that `profiling/stitch_setup.py` prints, if that script succeeds. Fiji is called with `-macro "$macro"`, so without profiling the command is exactly upstream's.
+- `run_bigstitcher.sh` (WP3): `rc=$?` after the Fiji command. Only when `PROFILE_DIR` is set, it then runs `profiling/stitch_check.py` and ends with `exit "$rc"`; otherwise it reaches upstream's `exit 0`. The plan's separate `--strict-exit` flag was folded into `PROFILE_DIR`, since the plan says profiling runs always set it. Nothing depends on the stitch with `afterok` (cleanup uses `afterany`), so a non-zero exit changes only SLURM's recorded state.
 - `convert_brainsaw_tiffs.py`: not a hook but a bug fix that is meant to go upstream too. `load_positions` skips a header row if there is one (see "Input data gotcha" below).
 - Not instrumented: the optional cleanup job (an inline `--wrap` in `submit_all_jobs.sh`), and positions jobs skipped because `tilePositions.csv` already exists.
 
@@ -69,6 +70,21 @@ An empty `exit_code` in `steps.csv` means the step is still running or was kille
     - appended from inside Fiji after the last stage: `imagej_version`, `java_version`, `java_vendor`, `java_home`, `max_heap_bytes` (`IJ.maxMemory()`) and `ij_threads` (`call("ij.Prefs.getThreads")`). These are placed after the last stage, so if one of those calls fails it costs only those fields, not the stitch.
   - `runinfo/<ident>_jars.txt`: every jar in `jars/` and `plugins/`.
 - **Merging:** `collect_steps.py` now also writes `stages.csv` and `runinfo.csv`.
+
+**Honest stitch status (`profiling/stitch_check.py`, WP3, 2026-12-09):** Fiji exits 0 even when BigStitcher fails, so the exit code can't say whether a stitch worked.
+- **What it records:** after Fiji exits, `stitch_check.py` writes `outcome/<ident>.csv` (same name as the steps row) with facts, not a verdict:
+  - `stitch_exit_code`; `fused_files`/`fused_bytes` (`*.tif` in the output dir, what upstream's cleanup looks for);
+  - `fused_width/height/depth` of the largest, from its TIFF header. BigStitcher's fused stacks are ImageJ TIFFs over 4 GB: big-endian classic TIFF with one IFD, depth only in the description (`images=N`), so the IFD chain can't be counted;
+  - `grid_width/height`: the tiles' extent at their stage positions, from the dataset XML (each view's transforms minus `Stitching Transform`), and `bbox_ratio` = max(fused / grid) over x and y;
+  - `avg_error_px`: the last `Avg Error` in the job log, found with `scontrol show job` (blank if not found);
+  - `error`: anything it couldn't determine. It always exits 0.
+- **Backfilling a past stitch:** pass `--job-id <id> --log slurm-<id>.out --exit-code 0` while its output dir still exists.
+- **Status:** `collect_steps.py` adds a `status` column to `steps.csv` (`step_status`) and merges `outcome.csv`:
+  - `incomplete` (empty `exit_code`), `timeout`, `failed` (non-zero exit), for every step;
+  - stitch: `no_output` (no fused TIFF), `oversized` (`bbox_ratio` > `OVERSIZED_RATIO` = 1.5), `ok`, or `unchecked` (no outcome file, or size couldn't be judged; never counted as `ok`);
+  - positions/convert: `no_output` if `output_bytes` is 0, else `ok`.
+  - Thresholds live in `collect_steps.py`, so they can be changed and re-applied without rerunning anything.
+- **Tested** locally by backfilling the 20 baseline stitches (reading `stitched/` and the logs over the Z: mount, into a local copy of `prof_brain`): 13 `ok`, 5 `no_output`, 2 `oversized`, matching the log analysis exactly. Good stitches have `bbox_ratio` 1.05–1.13; 0098 and 0163 have 3.38 and 5.17. Also tested: status rules for every case, TIFF reading (little/big-endian, BigTIFF, ImageJ), and a stitch with no output dir. **Not yet run inside a SLURM job.**
 - **Self-test on a node:** generate from `profiling/timing_selftest.ijm` (two `run("Collect Garbage")` calls), run the result through the Fiji launcher, and check `stages/` and `runinfo/`.
 
 `steps.csv` columns:
@@ -80,6 +96,7 @@ An empty `exit_code` in `steps.csv` means the step is still running or was kille
 - data: `input_bytes` (`--input` paths before the run), `output_bytes` (`--output` paths after), apparent sizes, directories summed recursively, missing = 0
 - outcome: `exit_code`, `timed_out` (1 when the wrapped command is `timeout` and it returned 124), `error` (empty on success; otherwise the exit status or signal, and any SIGTERM/SIGINT/SIGHUP the wrapper received, e.g. at the SLURM time limit)
 - `command`: the exact command run
+- `status`: added by `collect_steps.py`, not by `wrap.py` (see "Honest stitch status" above)
 
 **HPC findings from the first smoke test (2026-12-06, one 525-tile section, jobs 65849703/65849704):**
 - `python3` on the nodes was 3.13.1, but that came from Dave's conda `(base)` env on `PATH`, not a system Python: profiling relies on it being active in jobs.
@@ -196,7 +213,7 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 
 - The failures are BigStitcher's global optimisation failing with upstream's parameters, not a profiling problem. They stay in the data as failures.
 - `-x` kept the converted tiles of the 5 crashed sections (no fused output), but not of 0098/0163, which did produce fused output.
-- Nothing in `steps.csv` distinguishes any of the three classes: hence WP3 (see "Still open").
+- Nothing in the original `steps.csv` distinguished the three classes. The WP3 `status` column now does, once the outcomes are backfilled (see "Still open").
 
 **Costs (13 good sections; `prof_brain/steps.csv`, `stages.csv`):**
 - **Per section:** median 17.6 core-h allocated (mean 15.9), 1.45 core-h used. Conversion is about 90% of the allocation.
@@ -230,7 +247,37 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 - Once parameters are fixed, rerun a few sections of **this same brain** (a good, a crashed and an oversized one) for representative `optimize`/fusion figures and a before/after comparison on identical data. A dataset known to stitch well is useful as a control, not as a replacement.
 
 **Still open:**
-- **WP3: detect bad stitches.** Fiji exits 0 regardless, so add to `collect_steps.py` (or a new script) a per-section outcome: fused TIFFs present and of expected size, and ideally the final `Avg Error` and fused dimensions from the stitch log or the dataset XML. Needed before any further runs are summarised.
+- **WP3 on the HPC:**
+  - Backfill the baseline into the real `prof_brain` while `stitched/` still exists (run from the repo root on the HPC), then re-run `collect_steps.py prof_brain`:
+    ```
+    B=delaune_220501_hml_old_young_female_male
+    while read s j; do
+      python3 profiling/stitch_check.py --profile-dir prof_brain --section $B-$s \
+        --output stitched/$B-$s-fused --exit-code 0 --job-id $j --log slurm-$j.out
+    done <<'EOF'
+    0007 65971645
+    0020 65971731
+    0033 65971826
+    0046 65971915
+    0059 65971925
+    0072 65977062
+    0085 65977148
+    0098 65977238
+    0111 65977241
+    0124 65977323
+    0137 65977405
+    0150 65977566
+    0163 65977569
+    0176 65977729
+    0189 65977733
+    0202 65977896
+    0215 65977990
+    0228 65978622
+    0241 65978631
+    0254 65978634
+    EOF
+    ```
+  - Confirm it inside a real job: the next profiled stitch should write `outcome/`, find its log through `scontrol`, and show as FAILED in sacct only if Fiji's command exited non-zero.
 - **Alignment:** confirm the real pixel size, then try the shift limit (above) on one good, one crashed and one oversized section. Look at a "good" fused image (e.g. 0020) at the tile seams to confirm by eye that it's misaligned.
 - Whether the one header-less `tilePositions.csv` in the brain is the smoke-test section Dave edited (Dave to check).
 - "Missing plane" warnings (about 10,500 in the 2026-12-06 log, 29,450 in job 65927549), where Bio-Formats falls back to `TiffReader` for the plane count. The 1050 setups turned out to be 525 tiles × 2 channels.

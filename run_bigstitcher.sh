@@ -11,7 +11,7 @@ mkdir -p "$OUTPUT_DIR"
 
 # Profiling hook (fork): with PROFILE_DIR set, run the step under profiling/wrap.py,
 # which records its cost and exit status (124 = timeout fired). Unset, the array is
-# empty and the step runs exactly as upstream. The job still ends with `exit 0` (WP3).
+# empty and the step runs exactly as upstream.
 profile=()
 [ -n "$PROFILE_DIR" ] && profile=(python3 ./profiling/wrap.py --profile-dir "$PROFILE_DIR"
     --section "$(basename "$INPUT_DIR")" --step stitch --input "$INPUT_DIR" --output "$OUTPUT_DIR" --)
@@ -26,5 +26,16 @@ if [ -n "$PROFILE_DIR" ]; then
 fi
 
 "${profile[@]}" timeout 119m "$FIJI_PATH" --headless -macro "$macro" "$INPUT_DIR,$OUTPUT_DIR"
+rc=$?
+
+# Profiling hook (fork, WP3): with PROFILE_DIR set, record what the stitch produced
+# (fused TIFFs, their size against the tile grid, BigStitcher's final error), and
+# end with the command's exit status (124 = timeout) instead of 0, so SLURM's state
+# is honest too. Unset, the job ends with `exit 0` exactly as upstream.
+if [ -n "$PROFILE_DIR" ]; then
+    python3 ./profiling/stitch_check.py --profile-dir "$PROFILE_DIR" \
+        --section "$(basename "$INPUT_DIR")" --output "$OUTPUT_DIR" --exit-code "$rc"
+    exit "$rc"
+fi
 
 exit 0
