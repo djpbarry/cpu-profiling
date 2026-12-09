@@ -74,8 +74,8 @@ COLUMNS = [
     "max_rss_mb",
     # I/O
     "fs_read_bytes", "fs_write_bytes", "io_rchar", "io_wchar",
-    # data
-    "input_bytes", "output_bytes",
+    # data (n_inputs: number of --input paths, e.g. tiles per conversion task, WP6)
+    "input_bytes", "output_bytes", "n_inputs",
     # outcome
     "exit_code", "timed_out", "error",
     # provenance
@@ -264,6 +264,7 @@ def main(argv=None):
         array_job_id=os.environ.get("SLURM_ARRAY_JOB_ID", ""),
         array_task_id=os.environ.get("SLURM_ARRAY_TASK_ID", ""),
         node=os.environ.get("SLURMD_NODENAME") or socket.gethostname(),
+        n_inputs=len(args.input),
         command=" ".join(shlex.quote(part) for part in command),
     )
     try:

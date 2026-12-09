@@ -58,6 +58,10 @@ All five keep upstream's behaviour when not triggered: no header, no averaging, 
 - `prepare_positions.sh`, `ome_convert.sh`, `run_bigstitcher.sh`: a `profile=()` array, set to a `profiling/wrap.py ... --` prefix only when `PROFILE_DIR` is set, placed in front of the step's command (`"${profile[@]}" <command>`). In `run_bigstitcher.sh` the prefix wraps the whole `timeout 119m fiji ...`, and the job still ends with `exit 0`.
 - `run_bigstitcher.sh` (WP2): `macro=./Run_BigStitcher.ijm`. Only when `PROFILE_DIR` is set, it's replaced with the path that `profiling/stitch_setup.py` prints, if that script succeeds. Fiji is called with `-macro "$macro"`, so without profiling the command is exactly upstream's.
 - `run_bigstitcher.sh` (WP3): `rc=$?` after the Fiji command. Only when `PROFILE_DIR` is set, it then runs `profiling/stitch_check.py` and ends with `exit "$rc"`; otherwise it reaches upstream's `exit 0`. The plan's separate `--strict-exit` flag was folded into `PROFILE_DIR`, since the plan says profiling runs always set it. Nothing depends on the stitch with `afterok` (cleanup uses `afterany`), so a non-zero exit changes only SLURM's recorded state.
+- WP6 (2026-12-09), inert without `-k`; see "WP6: tiles per conversion task" below:
+  - `submit_all_jobs.sh -k`/`-m`;
+  - `ome_convert.sh`: `TILES_PER_TASK`/`CONVERT_MODE`;
+  - `convert_brainsaw_tiffs.py --tile`.
 - Not instrumented: the optional cleanup job (an inline `--wrap` in `submit_all_jobs.sh`), and positions jobs skipped because `tilePositions.csv` already exists.
 
 **Details of the parent-repo changes 3 and 4 (the bug fixes 1 and 2 are described where they were found):**
@@ -410,9 +414,56 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
   - fused depth **17–26 planes from 8-plane stacks**, so tiles were displaced in z by up to about 18 planes (phase correlation in z on 8 planes at 2× downsampling).
   - `bbox_ratio` (x/y only) is 1.06–1.09 and so doesn't catch it. Add a z check to `stitch_check` (fused depth ÷ planes per tile), and compare with StitchIt's reference stitch.
 
+**WP6: tiles per conversion task (written 2026-12-09, not yet run on the HPC).** This measures how much of conversion's 48–141 s per tile is overhead rather than conversion. It's an opt-in experiment, not a parent-repo change, unless the results justify proposing one.
+
+- **`submit_all_jobs.sh -k K [-m batch|loop]`:**
+  - Array task N converts tiles N·K … N·K+K−1, in sorted order.
+  - The array spec lists every task that holds a missing tile, compressed to ranges, so a task's already-converted tiles are converted again.
+  - Exports `TILES_PER_TASK` and `CONVERT_MODE`, and sets `--time` to 10 min + K × 3 min (loop) or K × 1 min (batch); nemo's default is 1 h.
+  - Refuses `-k` with `-f`, and `-m` without `-k`.
+- **The two modes:**
+  - `loop`: one `pixi run python convert_brainsaw_tiffs.py` per tile, K of them in one task (inside one `bash -c`). This saves SLURM scheduling and job start-up, including the `--get-user-env` rebuild, per tile.
+  - `batch` (the default): one `pixi run python` for all K tiles, via `convert_brainsaw_tiffs.py <in> <out> <csv> --tile <in2> <out2> …`. This also saves pixi start-up, Python start-up and imports per tile.
+  - Both attempt every tile and exit 1 if any failed, so the stitch's `afterok` still holds.
+- **Unchanged without the new options:** without `--tile` the converter does exactly what it did before (the code was moved into `convert_tile()`), and without `TILES_PER_TASK`, `ome_convert.sh` runs upstream's command.
+- **Profiling:** one `wrap.py` row per task, with every tile as `--input`/`--output`. A new `n_inputs` column gives the number of tiles; it is blank in older rows.
+- **Analysis:** fit wall = a + b·K per mode. Then a = fixed cost per task, and b = cost per tile; `loop`'s b includes pixi and Python start-up, `batch`'s doesn't.
+- **Tested locally (2026-12-09)** with stub `sbatch`/`pixi`/`ml`/`python3`:
+  - without `-k`, the `sbatch` calls and the conversion commands (with and without profiling, `-r` and `-t`) are identical to `HEAD`'s;
+  - `-k 4` on 10 tiles gives `--array=0-2`, and a partly converted section resumes the right tasks;
+  - batch mode gives one `pixi` call with `--tile` pairs; loop mode gives K calls;
+  - a failing tile gives exit 1 after every tile has been attempted, and a task past the last tile fails;
+  - bad options are refused.
+- **Not tested:** the Python `--tile` path itself. The local pixi environment couldn't be updated to the re-solved lock (certificate error). Check on the HPC that batch output equals single-tile output (command in "Still open").
+
 **Decision (Dave, 2026-12-09): JKAW216 is the benchmark dataset from now on** (WP4 thread scaling, WP5 size ladder, and later runs). The `delaune` 20-section run stays as the "upstream as it stands" baseline.
 
 **Still open:**
+- **WP6 on the HPC.**
+  - **First, check batch output equals single-tile output** (repo root, login node):
+    ```
+    R=/nemo/project/proj-lm-kohlj/working/brainsaw_data/JKAW216/rawData/JKAW216-0150; P=positions_jk/JKAW216-0150/tilePositions.csv; W=wp6check
+    mkdir -p $W/single $W/batch
+    for t in 1 2 3; do pixi run --frozen python convert_brainsaw_tiffs.py $R/JKAW216-0150_0000$t.tif $W/single/t$t.ome.tif $P >/dev/null; done
+    pixi run --frozen python convert_brainsaw_tiffs.py $R/JKAW216-0150_00001.tif $W/batch/t1.ome.tif $P --tile $R/JKAW216-0150_00002.tif $W/batch/t2.ome.tif --tile $R/JKAW216-0150_00003.tif $W/batch/t3.ome.tif | grep '^==='
+    pixi run --frozen python -c "
+    import numpy as np; from bioio import BioImage
+    for t in (1,2,3):
+        a,b=BioImage(f'$W/single/t{t}.ome.tif'),BioImage(f'$W/batch/t{t}.ome.tif')
+        print(t, np.array_equal(a.data,b.data), a.metadata.to_xml()==b.metadata.to_xml())"
+    ```
+    Each line should end `True True`.
+  - **Then the sweep on 0260 (266 tiles):** K = 8, 32, 128 in both modes, plus a fresh K = 1 control, all submitted together so they share conditions. Each has its own `-c`/`-s`/`-p`, because resume skips converted tiles and fused sections.
+    ```
+    J=/nemo/stp/lm/working/barryd/hpc/fiji-latest-20261123/Fiji/fiji-java21.sh
+    I=/nemo/project/proj-lm-kohlj/working/brainsaw_data/JKAW216/rawData
+    bash ./submit_all_jobs.sh -i $I -t ./positions_jk -j $J -n 261 -x -c ./wp6/conv_k1 -s ./wp6/st_k1 -p ./wp6/prof_k1
+    for m in loop batch; do for k in 8 32 128; do
+      bash ./submit_all_jobs.sh -i $I -t ./positions_jk -j $J -n 261 -x -k $k -m $m \
+        -c ./wp6/conv_${m}_$k -s ./wp6/st_${m}_$k -p ./wp6/prof_${m}_$k
+    done; done
+    ```
+    That's 7 sections' worth of stitches (each about 0.24 core-h) as a side effect.
 - **⚠ Port the five parent-repo changes** (header skip, `fix_scanimage_averaging`, `-t`, `-r`, array ranges and submission guard) to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing). See the list at the top of "Profiling fork". None has been ported yet.
 - **First JKAW216 run (done 2026-12-09; results in "First JKAW216 run" below):** three sections of different sizes. **`-n 121,151,261` selected sections 0120, 0150 and 0260:** JKAW216 sections are numbered from 0000, so `-n N` is section N−1, as for `delaune`. The command, run after `git pull` and `pixi install` on a login node:
   ```

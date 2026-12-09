@@ -164,6 +164,27 @@ def convert_image(data: np.ndarray, output_path: Path, stage_x: float, stage_y: 
     OmeTiffWriter.save(data, output_path, dim_order="TCZYX", ome_xml=ome.to_xml(), overwrite=True)
 
 
+def convert_tile(input_path: Path, output_path: Path, positions_path: Path,
+                 pixel_size_xy: float, pixel_size_z: float):
+    # Parse filename for indices
+    tile_index, z_index = parse_filename(input_path)
+    print(f"Tile index: {tile_index}, Z index: {z_index}")
+
+    # Load image
+    print(f"Opening {input_path}")
+    img = BioImage(input_path)
+    data = fix_scanimage_averaging(input_path, np.asarray(img.data))
+    num_z_slices = data.shape[2]  # TCZYX → index 2 is Z
+
+    # Compute stage position
+    positions = load_positions(positions_path)
+    stage_x, stage_y, stage_z = get_stage_position(positions, tile_index, z_index,
+                                                   num_z_slices, pixel_size_z)
+    print(f"Stage position: X={stage_x}, Y={stage_y}, Z={stage_z}")
+
+    convert_image(data, output_path, stage_x, stage_y, stage_z, pixel_size_xy, pixel_size_z)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Convert BrainSaw TIFFs to OME-TIFF format")
     parser.add_argument("input", type=Path, help="Input TIFF file")
@@ -171,22 +192,31 @@ if __name__ == "__main__":
     parser.add_argument("positions", type=Path, help="Stage positions CSV file")
     parser.add_argument("--pixel-size-xy", type=float, default=1.0, help="XY pixel size in microns")
     parser.add_argument("--pixel-size-z", type=float, default=1.0, help="Z step size in microns")
+    parser.add_argument("--tile", nargs=2, type=Path, action="append", default=[],
+                        metavar=("INPUT", "OUTPUT"),
+                        help="Another tile to convert in the same process (repeatable). Saves "
+                             "the interpreter and import start-up per tile (submit_all_jobs.sh "
+                             "-k K -m batch). Every tile is attempted; exits 1 if any failed.")
     args = parser.parse_args()
 
-    # Parse filename for indices
-    tile_index, z_index = parse_filename(args.input)
-    print(f"Tile index: {tile_index}, Z index: {z_index}")
-
-    # Load image
-    print(f"Opening {args.input}")
-    img = BioImage(args.input)
-    data = fix_scanimage_averaging(args.input, np.asarray(img.data))
-    num_z_slices = data.shape[2]  # TCZYX → index 2 is Z
-
-    # Compute stage position
-    positions = load_positions(args.positions)
-    stage_x, stage_y, stage_z = get_stage_position(positions, tile_index, z_index,
-                                                   num_z_slices, args.pixel_size_z)
-    print(f"Stage position: X={stage_x}, Y={stage_y}, Z={stage_z}")
-
-    convert_image(data, args.output, stage_x, stage_y, stage_z, args.pixel_size_xy, args.pixel_size_z)
+    if not args.tile:
+        # One tile, exactly as before.
+        convert_tile(args.input, args.output, args.positions, args.pixel_size_xy, args.pixel_size_z)
+    else:
+        import sys
+        import time
+        import traceback
+        tiles = [(args.input, args.output)] + [tuple(pair) for pair in args.tile]
+        failed = []
+        for number, (input_path, output_path) in enumerate(tiles, 1):
+            print(f"=== Tile {number}/{len(tiles)}: {input_path}")
+            start = time.monotonic()
+            try:
+                convert_tile(input_path, output_path, args.positions, args.pixel_size_xy, args.pixel_size_z)
+            except Exception:
+                traceback.print_exc()
+                failed.append(input_path)
+            print(f"=== Tile {number}/{len(tiles)} took {time.monotonic() - start:.2f} s")
+        if failed:
+            print(f"{len(failed)} of {len(tiles)} tiles failed: " + ", ".join(str(p) for p in failed))
+            sys.exit(1)

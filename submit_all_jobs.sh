@@ -15,6 +15,9 @@ usage() {
     echo "      tilePositions.mat goes to <dir>/<section>/ instead of the (read-only?) input."
     echo "  -r  XY pixel size in microns (optional; fork only, e.g. 0.98 from the acquisition"
     echo "      recipe's VoxelSize). Default: convert_brainsaw_tiffs.py's 1.0."
+    echo "  -k  Tiles per conversion task (optional; fork only, WP6). Default: one tile per task."
+    echo "  -m  With -k: 'batch' (default; one Python process for all K tiles) or 'loop'"
+    echo "      (one Python process per tile, K in one task)."
     exit 1
 }
 
@@ -49,8 +52,10 @@ CLEANUP=false
 PROFILE_DIR=""
 POSITIONS_BASE_DIR=""
 PIXEL_SIZE_XY=""
+TILES_PER_TASK=""
+CONVERT_MODE=""
 
-while getopts "i:c:s:j:l:f:n:xp:t:r:" opt; do
+while getopts "i:c:s:j:l:f:n:xp:t:r:k:m:" opt; do
     case $opt in
         i) INPUT_BASE_DIR="$OPTARG" ;;
         c) CONVERTED_BASE_DIR="$OPTARG" ;;
@@ -63,6 +68,8 @@ while getopts "i:c:s:j:l:f:n:xp:t:r:" opt; do
         p) PROFILE_DIR="$OPTARG" ;;
         t) POSITIONS_BASE_DIR="$OPTARG" ;;
         r) PIXEL_SIZE_XY="$OPTARG" ;;
+        k) TILES_PER_TASK="$OPTARG" ;;
+        m) CONVERT_MODE="$OPTARG" ;;
         *) usage ;;
     esac
 done
@@ -76,6 +83,35 @@ if [ -n "$PIXEL_SIZE_XY" ]; then
         exit 1
     fi
     pixel_export=",PIXEL_SIZE_XY=$PIXEL_SIZE_XY"
+fi
+
+# Fork (-k/-m, WP6): K tiles per conversion task. Without -k all of this stays empty,
+# and the conversion submission is exactly upstream's: one tile per array task.
+batch_export=""
+batch_args=()
+if [ -n "$TILES_PER_TASK" ]; then
+    if ! [[ "$TILES_PER_TASK" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Error: -k must be a positive whole number of tiles per task (got '$TILES_PER_TASK')"
+        exit 1
+    fi
+    CONVERT_MODE="${CONVERT_MODE:-batch}"
+    if [ "$CONVERT_MODE" != "batch" ] && [ "$CONVERT_MODE" != "loop" ]; then
+        echo "Error: -m must be 'batch' or 'loop' (got '$CONVERT_MODE')"
+        exit 1
+    fi
+    if [ -n "$ARRAY_INDICES" ]; then
+        echo "Error: -f (tile indices) can't be combined with -k (tiles per task)"
+        exit 1
+    fi
+    batch_export=",TILES_PER_TASK=$TILES_PER_TASK,CONVERT_MODE=$CONVERT_MODE"
+    # Without --time, nemo applies a 1 h default, which K tiles in one task can
+    # exceed. Generous: about 3 min per tile in loop mode (one tile took up to
+    # 164 s), 1 min per tile in batch mode, plus 10 min.
+    per_tile=$([ "$CONVERT_MODE" = "loop" ] && echo 3 || echo 1)
+    batch_args=(--time=$((10 + TILES_PER_TASK * per_tile)))
+elif [ -n "$CONVERT_MODE" ]; then
+    echo "Error: -m only applies with -k"
+    exit 1
 fi
 
 # Check required arguments
@@ -149,6 +185,17 @@ for INPUT_DIR in "${dirs[@]}"; do
         done
         if [ "${#missing_indices[@]}" -eq 0 ]; then
             array_spec=""
+        elif [ -n "$TILES_PER_TASK" ]; then
+            # Fork (-k): task N converts tiles N*K .. N*K+K-1, so submit every task
+            # that holds a missing tile (its already-converted tiles are redone).
+            chunks=()
+            last_chunk=""
+            for i in "${missing_indices[@]}"; do
+                chunk=$((i / TILES_PER_TASK))
+                [ "$chunk" = "$last_chunk" ] || chunks+=("$chunk")
+                last_chunk=$chunk
+            done
+            array_spec=$(compress_indices "${chunks[@]}")
         else
             array_spec=$(compress_indices "${missing_indices[@]}")
         fi
@@ -183,7 +230,7 @@ for INPUT_DIR in "${dirs[@]}"; do
     if [ -z "$array_spec" ]; then
         echo "Skipping conversion for $INPUT_DIR - all tiles already converted in $CONVERTED_DIR"
     else
-        conv_args=(--array="$array_spec" --export=INPUT_DIR="$INPUT_DIR",OUTPUT_DIR="$CONVERTED_DIR""$positions_export""$pixel_export""$profile_export" --parsable)
+        conv_args=(--array="$array_spec" --export=INPUT_DIR="$INPUT_DIR",OUTPUT_DIR="$CONVERTED_DIR""$positions_export""$pixel_export""$batch_export""$profile_export" --parsable "${batch_args[@]}")
         [ -n "$positions_job_id" ] && conv_args+=(--dependency=afterok:"$positions_job_id")
         conv_job_id=$(sbatch "${conv_args[@]}" ome_convert.sh)
         # Without this check, a failed submission leaves conv_job_id empty, which reads
