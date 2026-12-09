@@ -155,9 +155,27 @@ class SacctError(Exception):
     pass
 
 
-def sacct_command(args, fields):
+SACCT_TIME = "%Y-%m-%dT%H:%M:%S"
+FIRST_WINDOW = datetime.timedelta(days=30)
+MIN_WINDOW = datetime.timedelta(hours=1)
+TOO_WIDE = "Too wide of a date range"  # slurmdbd's MaxQueryTimeRange refusal
+
+
+def parse_when(text):
+    if text == "now":
+        return datetime.datetime.now().replace(microsecond=0)
+    for form in (SACCT_TIME, "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.datetime.strptime(text, form)
+        except ValueError:
+            pass
+    raise ValueError("can't read date {!r}; use YYYY-MM-DD[THH:MM[:SS]] or now".format(text))
+
+
+def sacct_command(args, fields, start, end):
     cmd = ["sacct", "--parsable2", "--noheader", "--name=" + ",".join(JOB_NAMES),
-           "--starttime=" + args.start, "--endtime=" + args.end, "--format=" + ",".join(fields)]
+           "--starttime=" + start.strftime(SACCT_TIME), "--endtime=" + end.strftime(SACCT_TIME),
+           "--format=" + ",".join(fields)]
     if args.all_users:
         cmd.append("--allusers")
     elif args.user:
@@ -165,27 +183,56 @@ def sacct_command(args, fields):
     return cmd
 
 
+def sacct_once(cmd):
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    if proc.returncode == 0 and proc.stderr.strip():
+        print("sacct said: " + proc.stderr.strip(), file=sys.stderr)
+    return proc
+
+
 def run_sacct(args):
-    """Run sacct; if it fails with the optional fields, retry with the base fields only."""
+    """Run sacct over [start, end] in windows, as narrow as the database requires.
+
+    slurmdbd can refuse wide queries (MaxQueryTimeRange): on that error the window
+    is halved and retried. A job running across a window boundary is returned by
+    both windows, so duplicate lines are dropped. Optional fields are dropped if
+    sacct rejects them. Line 1 of the result records the query's fields and range.
+    """
+    start, end = parse_when(args.start), parse_when(args.end)
     try:
         known = available_fields()
     except (OSError, subprocess.CalledProcessError) as exc:
         print("warning: sacct --helpformat failed ({}); not requesting optional fields".format(exc),
               file=sys.stderr)
         known = set()
-    attempts = [BASE_FIELDS + [f for f in OPTIONAL_FIELDS if f.lower() in known]]
-    if attempts[0] != BASE_FIELDS:
-        attempts.append(BASE_FIELDS)
-    for fields in attempts:
-        cmd = sacct_command(args, fields)
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
-        if proc.returncode == 0:
-            if proc.stderr.strip():
-                print("sacct said: " + proc.stderr.strip(), file=sys.stderr)
-            return "# " + " ".join(cmd) + "\n" + proc.stdout
-        print("sacct failed (exit {}): {}\n  command: {}".format(
-            proc.returncode, proc.stderr.strip() or "(no message)", " ".join(cmd)), file=sys.stderr)
-    raise SacctError("sacct failed; see its message above")
+    fields = BASE_FIELDS + [f for f in OPTIONAL_FIELDS if f.lower() in known]
+
+    window, t0, lines, seen, queries = FIRST_WINDOW, start, [], set(), 0
+    while t0 < end:
+        t1 = min(t0 + window, end)
+        cmd = sacct_command(args, fields, t0, t1)
+        proc = sacct_once(cmd)
+        if proc.returncode != 0:
+            message = proc.stderr.strip() or "(no message)"
+            if TOO_WIDE in message and window > MIN_WINDOW:
+                window = max(window / 2, MIN_WINDOW)
+                continue
+            if fields != BASE_FIELDS and TOO_WIDE not in message:
+                print("sacct failed with the optional fields ({}); retrying without them".format(message),
+                      file=sys.stderr)
+                fields = list(BASE_FIELDS)
+                continue
+            raise SacctError("sacct failed (exit {}): {}\n  command: {}".format(
+                proc.returncode, message, " ".join(cmd)))
+        queries += 1
+        for line in proc.stdout.splitlines():
+            if line.strip() and line not in seen:
+                seen.add(line)
+                lines.append(line)
+        t0 = t1
+    print("sacct: {} queries of up to {} each, {} lines".format(queries, window, len(lines)))
+    header = " ".join(sacct_command(args, fields, start, end))
+    return "# " + header + "\n" + "\n".join(lines) + ("\n" if lines else "")
 
 
 def parse_sacct(text):
@@ -206,12 +253,14 @@ def parse_sacct(text):
         job_id, _, step = row["JobID"].partition(".")
         if "[" in job_id:
             continue  # pending array range, never ran
-        entry = jobs.setdefault(job_id, {"job": None, "steps": []})
+        entry = jobs.setdefault(job_id, {"job": None, "steps": {}})
+        # The last line wins: a job seen by two date windows can differ between them.
         if step:
-            entry["steps"].append(row)
+            entry["steps"][step] = row
         else:
             entry["job"] = row
-    return {k: v for k, v in jobs.items() if v["job"] is not None}
+    return {k: {"job": v["job"], "steps": list(v["steps"].values())}
+            for k, v in jobs.items() if v["job"] is not None}
 
 
 # ---------------------------------------------------------------- logs
@@ -480,7 +529,7 @@ def main(argv=None):
     else:
         try:
             raw = run_sacct(args)
-        except (OSError, SacctError) as exc:
+        except (OSError, ValueError, SacctError) as exc:
             print("error: {}".format(exc), file=sys.stderr)
             return 1
         with open(raw_path, "w") as handle:

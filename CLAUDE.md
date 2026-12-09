@@ -92,6 +92,7 @@ An empty `exit_code` in `steps.csv` means the step is still running or was kille
   - Runs `sacct` once for jobs named `brainsaw-positions`/`brainsaw-conv`/`brainsaw-stitch` and saves the raw output (`sacct_raw.txt`, query on line 1). `--sacct-file` re-processes a saved harvest without running `sacct` again.
   - Writes `jobs.csv` (one row per job or array task: queue wait, elapsed, AllocCPUS, TotalCPU, CPU efficiency, core-h allocated/used, MaxRSS, ReqMem) and `sections.csv` (per section: raw bytes and tiles now on disk, conversion and stitch core-h, last stitch's status).
   - Prints a summary, including the distribution of stitch `AllocCPUS` and CPU used ÷ allocated.
+  - **nemo limits `sacct`'s date range** (`sacct: error: Too wide of a date range in query`, slurmdbd's `MaxQueryTimeRange`; seen 2026-12-09 for 2026-01-01 → now). So the script queries in windows: 30 days at first, halved on that error, down to 1 hour if necessary. Duplicate lines from jobs that span two windows are dropped, and the last line per job or step wins. `sacct`'s own error message is printed if a query fails for any other reason.
 - **Finding the section:** `sacct` doesn't record `INPUT_DIR`, so each job's log is read for it, using lines that upstream code prints (so old logs have them too):
   - positions: `Converting <dir>/tilePositions.mat`;
   - convert: `Job <n> processing: <raw tile>`;
