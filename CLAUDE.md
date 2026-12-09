@@ -361,11 +361,30 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 - **Local-only gotcha:** on Windows the converter crashes printing `→` (cp1252 console); set `PYTHONIOENCODING=utf-8`. Not an issue on the Linux nodes.
 - **Pixel size:** at 0.98 µm/px the pipeline's 1.0 default is 2% off for this scope configuration (zoom 3×), about 5.4 px per tile step: a quarter of the 20 px overlap. Unlike `delaune` (0.999 µm/px), this matters. Use `submit_all_jobs.sh -r 0.98` (parent-repo change 4) to pass the real value. It should change alignment, not cost; compare one section with and without it to check.
 
+**First JKAW216 run (2026-12-09, `-p ./prof_jk`, sections 0120/0150/0260, 1.0 µm default pixel size):**
+- **0120 and 0150 (about 1,200 tiles each) were never converted. This is an upstream `submit_all_jobs.sh` bug.**
+  - Their job IDs go straight from positions to stitch (66195929→66195930, 66195931→66195932), with no conversion array in between.
+  - `--array` is given a comma list of every index: about 5,800 characters for 1,200 tiles, against about 2,500 for `delaune`'s 525, which worked.
+  - `sbatch` presumably refused it. The error message was on Dave's terminal and hasn't been confirmed.
+  - With `conv_job_id` empty, the script treats the section as "nothing to convert" and submits the stitch **with no dependency**. Both stitches ran immediately, logged `Invalide input path …/conv_jk/JKAW216-0120`, and exited 0. WP3 marked them `no_output` (`no dataset XML`).
+  - Needed fix (parent-repo change, not yet made): compress the index list to ranges (`0-1217`), and skip the section if the conversion `sbatch` fails.
+- **0260 (266 tiles) worked end to end:**
+  - positions step and `-t` (3 CSVs in `positions_jk/`, raw data untouched);
+  - ScanImage fix (log: `re-read as T=1, C=1, Z=8 (framesPerSlice=2 averaged by 2); bioio read (2, 1, 4)`, stage Z 2080);
+  - WP3 in-job check (`outcome/` written, log found via `scontrol`).
+  - ome_types 0.7.0 still only warns about and drops the TiffData fields.
+- **0260's costs:**
+  - **Conversion** (266 tasks, 48 nodes): median wall **141 s** (113–164), median CPU about 4.8 s (about 2% of 2 CPUs), 165 MB RSS, 51 MB `io_rchar`; 1.38 MB in, about 0.87 MB out per tile; **20.5 core-h allocated, 0.39 used**.
+  - **Stitch:** 144 s wall, 265 s CPU, 2.8 GB RSS, 27 GB `io_rchar` (128× the 214 MB input), 0.97 GB out, 0.24 core-h allocated.
+  - **Stages:** resave 43 s, shifts 5.5 s, filter 0.1 s, optimize 56 s, fusion 14 s.
+  - **Outcome:** fused 4072 × 5218 × 17, `bbox_ratio` 1.093, final avg error 26.9 px (against about 20 px of overlap). Compare with StitchIt's reference stitch before calling it good.
+- **Conversion is 99% of the allocation.** A JKAW216 tile takes 141 s of wall time against `delaune`'s 23–50 s, although it is a tenth of the size and needs about 5 s of CPU. So the time goes on something other than conversion: pixi start-up, the shared filesystem with 266 tasks starting at once, or the first run of the re-solved environment. WP6 separates these. A first check: `srun -p ncpu --time=5 bash -c 'time pixi run --frozen python -c pass'`.
+
 **Decision (Dave, 2026-12-09): JKAW216 is the benchmark dataset from now on** (WP4 thread scaling, WP5 size ladder, and later runs). The `delaune` 20-section run stays as the "upstream as it stands" baseline.
 
 **Still open:**
 - **⚠ Port the four parent-repo changes** (header skip, `fix_scanimage_averaging`, `-t`, `-r`) to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing). See the list at the top of "Profiling fork". None has been ported yet.
-- **First JKAW216 run (end-to-end check of the ScanImage fix, the positions step, `-t` and WP3's in-job check):** three sections of different sizes. `-n` equals the section number here, because the `JKAW216-*` directories sort before `averageDir` and `stitchitPreProcessingFiles`. After `git pull` and `pixi install` on a login node:
+- **First JKAW216 run (done 2026-12-09; results in "First JKAW216 run" below):** three sections of different sizes. **`-n 121,151,261` selected sections 0120, 0150 and 0260:** JKAW216 sections are numbered from 0000, so `-n N` is section N−1, as for `delaune`. The command, run after `git pull` and `pixi install` on a login node:
   ```
   bash ./submit_all_jobs.sh -i /nemo/project/proj-lm-kohlj/working/brainsaw_data/JKAW216/rawData \
     -c ./conv_jk -s ./stitched_jk -t ./positions_jk \
