@@ -23,4 +23,6 @@ profile=()
 [ -n "$PROFILE_DIR" ] && profile=(python3 ./profiling/wrap.py --profile-dir "$PROFILE_DIR"
     --section "$(basename "$INPUT_DIR")" --step convert --input "$f" --output "$output" --)
 
-"${profile[@]}" pixi run --frozen python ./convert_brainsaw_tiffs.py "$f" "$output" "${INPUT_DIR}/tilePositions.csv"
+# Fork (submit_all_jobs.sh -t): POSITIONS_CSV, if set, is where the positions job
+# wrote the CSV; unset, it's read from the raw section directory as upstream.
+"${profile[@]}" pixi run --frozen python ./convert_brainsaw_tiffs.py "$f" "$output" "${POSITIONS_CSV:-${INPUT_DIR}/tilePositions.csv}"

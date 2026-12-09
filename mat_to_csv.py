@@ -16,15 +16,19 @@ if __name__ == "__main__":
         description="Ensure tilePositions.csv exists in a section directory, "
                      "converting it from tilePositions.mat if necessary")
     parser.add_argument("input_dir", type=Path, help="Section directory containing tilePositions.mat/.csv")
+    parser.add_argument("--output", type=Path,
+                        help="Write the CSV here instead of into input_dir (e.g. when the raw data "
+                             "is read-only); its directory is created if needed")
     args = parser.parse_args()
 
     mat_path = args.input_dir / "tilePositions.mat"
-    csv_path = args.input_dir / "tilePositions.csv"
+    csv_path = args.output or args.input_dir / "tilePositions.csv"
 
     if csv_path.exists():
         print(f"{csv_path} already exists, skipping conversion")
     elif mat_path.exists():
         print(f"Converting {mat_path} -> {csv_path}")
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
         mat_to_csv(mat_path, csv_path)
     else:
         raise FileNotFoundError(

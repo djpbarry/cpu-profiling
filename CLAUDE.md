@@ -47,6 +47,15 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
 - `convert_brainsaw_tiffs.py`: not hooks but two bug fixes, both **still to be made in the parent repo** ([brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing)):
   - `load_positions` skips a header row if there is one (see "Input data gotcha" below);
   - `fix_scanimage_averaging` (2026-12-09) rebuilds stacks that bioio/`tifffile` misread when ScanImage averaged frames on saving (see "Candidate second dataset: JKAW216" below).
+- **`-t <positions_dir>` (2026-12-09), a feature, not a hook; worth offering upstream:** for read-only raw data (e.g. JKAW216 on `proj-lm-kohlj`, where Dave has no write access).
+  - A `tilePositions.csv` *already* in the input section directory is still used as is, read-only, with no positions job. Only when there isn't one does the generated CSV go to `<positions_dir>/<section>/tilePositions.csv`.
+  - That path is passed as `POSITIONS_CSV` in the positions and conversion jobs' `--export` lists, only in that case. `prepare_positions.sh` then calls `mat_to_csv.py --output "$POSITIONS_CSV"` (new optional argument; creates the directory), and `ome_convert.sh` reads `${POSITIONS_CSV:-${INPUT_DIR}/tilePositions.csv}`.
+  - Not the converted directory, because BigStitcher's automatic loader is pointed at that whole directory and could take a CSV for an image. A separate directory also survives `-x` cleanup.
+  - Tested locally with a stub `sbatch`/`ml`/`pixi`:
+    - without `-t`, every `sbatch` call and job command is identical to the previous commit;
+    - with `-t`, only sections without a CSV are redirected;
+    - a rerun skips the positions job and points conversion at the redirected CSV;
+    - `mat_to_csv.py --output` on JKAW216's `.mat` gives a byte-identical CSV.
 - Not instrumented: the optional cleanup job (an inline `--wrap` in `submit_all_jobs.sh`), and positions jobs skipped because `tilePositions.csv` already exists.
 
 **`profiling/wrap.py` (WP1):** runs the step command as a child, waits with `wait4()`, and exits with the child's status (signal deaths as 128+N), so `afterok` dependencies behave as before. It must run under the nodes' system `python3` (standard library only, Python ≥ 3.6, Linux only) so it doesn't depend on pixi. It never stops a step from running: if recording fails it warns on stderr. It writes one CSV per step to `<profile_dir>/steps/<section>__<step>__<jobid>[_<taskid>].csv` (atomically, via a temp file), never to one shared file, because concurrent appends from array tasks aren't safe on network filesystems.
@@ -338,7 +347,15 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 **Decision (Dave, 2026-12-09): JKAW216 is the benchmark dataset from now on** (WP4 thread scaling, WP5 size ladder, and later runs). The `delaune` 20-section run stays as the "upstream as it stands" baseline.
 
 **Still open:**
-- **Parent-repo fixes:** port the `tilePositions` header skip and `fix_scanimage_averaging` to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing).
+- **Parent-repo fixes:** port the `tilePositions` header skip and `fix_scanimage_averaging` to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing), and offer `-t`.
+- **First JKAW216 run (end-to-end check of the ScanImage fix, the positions step, `-t` and WP3's in-job check):** three sections of different sizes. `-n` equals the section number here, because the `JKAW216-*` directories sort before `averageDir` and `stitchitPreProcessingFiles`. After `git pull` and `pixi install` on a login node:
+  ```
+  bash ./submit_all_jobs.sh -i /nemo/project/proj-lm-kohlj/working/brainsaw_data/JKAW216/rawData \
+    -c ./conv_jk -s ./stitched_jk -t ./positions_jk \
+    -j /nemo/stp/lm/working/barryd/hpc/fiji-latest-20261123/Fiji/fiji-java21.sh \
+    -n 121,151,261 -p ./prof_jk
+  ```
+  Pixel size: still undecided whether to pass 0.98 µm (see JKAW216 above); as written, it uses upstream's 1.0 default.
 - **Check that the ScanImage fix leaves `delaune` untouched,** on the HPC from the repo root (should print `True`):
   ```
   pixi run --frozen python -c "from pathlib import Path; import numpy as np; from bioio import BioImage; from convert_brainsaw_tiffs import fix_scanimage_averaging as f; p = Path('/nemo/project/proj-miguel-aliaga-brainsaw/data/delaune_220501_hml_old_young_female_male/rawData/delaune_220501_hml_old_young_female_male-0007/delaune_220501_hml_old_young_female_male-0007_00001.tif'); d = np.asarray(BioImage(p).data); print(d.shape, f(p, d) is d)"

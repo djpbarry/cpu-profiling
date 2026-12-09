@@ -1,7 +1,7 @@
 #!/bin/bash
 
 usage() {
-    echo "Usage: ./submit_all_jobs.sh -i <input_base_dir> -c <converted_base_dir> -s <stitched_base_dir> -j <fiji_path> [-l label_filter] [-f array_indices] [-n section_indices] [-x] [-p profile_dir]"
+    echo "Usage: ./submit_all_jobs.sh -i <input_base_dir> -c <converted_base_dir> -s <stitched_base_dir> -j <fiji_path> [-l label_filter] [-f array_indices] [-n section_indices] [-x] [-p profile_dir] [-t positions_base_dir]"
     echo "  -i  Input base directory (required)"
     echo "  -c  Converted files base directory (required)"
     echo "  -s  Stitched output base directory (required)"
@@ -11,6 +11,8 @@ usage() {
     echo "  -n  Section indices to process (optional, e.g. '1,3,5')"
     echo "  -x  Delete converted files after successful stitching (optional)"
     echo "  -p  Profiling output directory (optional; fork only). Records each step's cost there."
+    echo "  -t  Positions directory (optional; fork only). A tilePositions.csv generated from"
+    echo "      tilePositions.mat goes to <dir>/<section>/ instead of the (read-only?) input."
     exit 1
 }
 
@@ -24,8 +26,9 @@ ARRAY_INDICES=""
 SECTION_INDICES=""
 CLEANUP=false
 PROFILE_DIR=""
+POSITIONS_BASE_DIR=""
 
-while getopts "i:c:s:j:l:f:n:xp:" opt; do
+while getopts "i:c:s:j:l:f:n:xp:t:" opt; do
     case $opt in
         i) INPUT_BASE_DIR="$OPTARG" ;;
         c) CONVERTED_BASE_DIR="$OPTARG" ;;
@@ -36,6 +39,7 @@ while getopts "i:c:s:j:l:f:n:xp:" opt; do
         n) SECTION_INDICES="$OPTARG" ;;
         x) CLEANUP=true ;;
         p) PROFILE_DIR="$OPTARG" ;;
+        t) POSITIONS_BASE_DIR="$OPTARG" ;;
         *) usage ;;
     esac
 done
@@ -116,11 +120,22 @@ for INPUT_DIR in "${dirs[@]}"; do
         fi
     fi
 
+    # Fork (-t): a CSV already in the input directory is used as is (read-only). Only
+    # if there isn't one does the generated CSV go to the positions directory, passed
+    # to the positions and conversion jobs as POSITIONS_CSV. Without -t, positions_export
+    # stays empty and everything is exactly upstream's.
+    positions_csv="${INPUT_DIR}/tilePositions.csv"
+    positions_export=""
+    if [ -n "$POSITIONS_BASE_DIR" ] && [ ! -f "$positions_csv" ]; then
+        positions_csv="${POSITIONS_BASE_DIR}/${dirname}/tilePositions.csv"
+        positions_export=",POSITIONS_CSV=$positions_csv"
+    fi
+
     positions_job_id=""
-    if [ -f "${INPUT_DIR}/tilePositions.csv" ]; then
-        echo "Skipping positions job for $INPUT_DIR - tilePositions.csv already exists"
+    if [ -f "$positions_csv" ]; then
+        echo "Skipping positions job for $INPUT_DIR - $positions_csv already exists"
     else
-        positions_job_id=$(sbatch --export=INPUT_DIR="$INPUT_DIR""$profile_export" \
+        positions_job_id=$(sbatch --export=INPUT_DIR="$INPUT_DIR""$positions_export""$profile_export" \
                                   --parsable \
                                   prepare_positions.sh)
         echo "Submitted positions job $positions_job_id for $INPUT_DIR"
@@ -130,7 +145,7 @@ for INPUT_DIR in "${dirs[@]}"; do
     if [ -z "$array_spec" ]; then
         echo "Skipping conversion for $INPUT_DIR - all tiles already converted in $CONVERTED_DIR"
     else
-        conv_args=(--array="$array_spec" --export=INPUT_DIR="$INPUT_DIR",OUTPUT_DIR="$CONVERTED_DIR""$profile_export" --parsable)
+        conv_args=(--array="$array_spec" --export=INPUT_DIR="$INPUT_DIR",OUTPUT_DIR="$CONVERTED_DIR""$positions_export""$profile_export" --parsable)
         [ -n "$positions_job_id" ] && conv_args+=(--dependency=afterok:"$positions_job_id")
         conv_job_id=$(sbatch "${conv_args[@]}" ome_convert.sh)
         echo "Submitted conversion job $conv_job_id for $INPUT_DIR (tiles: $array_spec)"
