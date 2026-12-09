@@ -56,15 +56,18 @@ def step_status(row, outcome):
         return "ok" if row.get("output_bytes") not in ("", "0") else "no_output"
     if outcome is None:
         return "unchecked"
-    if outcome.get("fused_files") in ("", "0"):
+    # Values are strings when read from outcome CSVs, numbers straight from stitch_check.check().
+    fused_files = str(outcome.get("fused_files", ""))
+    bbox_ratio = str(outcome.get("bbox_ratio", ""))
+    if fused_files in ("", "0"):
         return "no_output"
+    if not bbox_ratio:
+        return "unchecked"  # fused output exists, but its size couldn't be judged
     try:
-        if float(outcome.get("bbox_ratio") or 0) > OVERSIZED_RATIO:
+        if float(bbox_ratio) > OVERSIZED_RATIO:
             return "oversized"
     except ValueError:
-        pass
-    if not outcome.get("bbox_ratio"):
-        return "unchecked"  # fused output exists, but its size couldn't be judged
+        return "unchecked"
     return "ok"
 
 

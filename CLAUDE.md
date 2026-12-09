@@ -87,6 +87,25 @@ An empty `exit_code` in `steps.csv` means the step is still running or was kille
 - **Tested** locally by backfilling the 20 baseline stitches (reading `stitched/` and the logs over the Z: mount, into a local copy of `prof_brain`), then for real on the HPC: 13 `ok`, 5 `no_output`, 2 `oversized`, matching the log analysis exactly. Good stitches have `bbox_ratio` 1.05–1.13; 0098 and 0163 have 3.38 and 5.17. Also tested: status rules for every case, TIFF reading (little/big-endian, BigTIFF, ImageJ), and a stitch with no output dir. **Not yet run inside a SLURM job.**
 - **Self-test on a node:** generate from `profiling/timing_selftest.ijm` (two `run("Collect Garbage")` calls), run the result through the Fiji launcher, and check `stages/` and `runinfo/`.
 
+**Historical harvest (`profiling/harvest_sacct.py`, WP8 and WP4's historical `AllocCPUS`, written 2026-12-09):**
+- **What it does:**
+  - Runs `sacct` once for jobs named `brainsaw-positions`/`brainsaw-conv`/`brainsaw-stitch` and saves the raw output (`sacct_raw.txt`, query on line 1). `--sacct-file` re-processes a saved harvest without running `sacct` again.
+  - Writes `jobs.csv` (one row per job or array task: queue wait, elapsed, AllocCPUS, TotalCPU, CPU efficiency, core-h allocated/used, MaxRSS, ReqMem) and `sections.csv` (per section: raw bytes and tiles now on disk, conversion and stitch core-h, last stitch's status).
+  - Prints a summary, including the distribution of stitch `AllocCPUS` and CPU used ÷ allocated.
+- **Finding the section:** `sacct` doesn't record `INPUT_DIR`, so each job's log is read for it, using lines that upstream code prints (so old logs have them too):
+  - positions: `Converting <dir>/tilePositions.mat`;
+  - convert: `Job <n> processing: <raw tile>`;
+  - stitch: `Reading input files from <converted dir>` and `Output will be saved in <fused dir>`.
+
+  Logs are looked for at `sacct`'s `StdOut` (expanding `%j`/`%A`/`%a`, if this Slurm reports it), then as `slurm-<id>.out` / `slurm-<array>_<task>.out` in `WorkDir` and any `--log-dir`. `WorkDir`, `StdOut` and `SubmitLine` are requested only if `sacct --helpformat` lists them.
+- **Stitch status:** the same rules as `collect_steps.step_status`, with `stitch_check.check()` run on the fused directory *as it is now*. A deleted output gives `output_gone` and a missing log gives `unknown`; neither counts as a failure. SLURM state maps to `incomplete`/`timeout`/`failed` first.
+- **`profiled`:** 1 if the log contains `profiling/wrap.py: recorded`, so fork runs can be separated from upstream ones.
+- **Tested** locally (2026-12-09) on a synthetic `sacct` dump that uses real baseline job IDs, reading their real logs and outputs through `--path-map /nemo/stp/lm=Z:`: sections, statuses (`ok`, `no_output`, `oversized`, `timeout`, `incomplete`), step-only CPU, old `4Gn` `ReqMem`, and pending array ranges all came out right. **Not yet run against real `sacct`.** Unknowns there:
+  - which fields nemo's `sacct` has;
+  - whether `--allusers` is permitted;
+  - how far back accounting goes;
+  - which users ran upstream.
+
 `steps.csv` columns:
 - identity: `section`, `step` (`positions`/`convert`/`stitch`), `slurm_job_id`, `array_job_id`, `array_task_id`, `node`
 - allocation: `alloc_cpus` (`SLURM_CPUS_PER_TASK`, else `SLURM_JOB_CPUS_PER_NODE`), `affinity_cpus` (CPUs the process may actually use; compare with `alloc_cpus` to see cgroup confinement), `req_mem_gb`
@@ -296,6 +315,7 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
     EOF
     ```
   - Still to do: confirm it inside a real job. The next profiled stitch should write `outcome/`, find its log through `scontrol`, and show as FAILED in sacct only if Fiji's command exited non-zero.
+- **WP8 on the HPC:** run `python3 profiling/harvest_sacct.py prof_harvest --start 2026-01-01` (add `--all-users` if `sacct` allows it, and `--log-dir` for wherever other users' logs are), and check the summary for jobs without a log.
 - **Alignment:** confirm the real pixel size, then try the shift limit (above) on one good, one crashed and one oversized section. Look at a "good" fused image (e.g. 0020) at the tile seams to confirm by eye that it's misaligned.
 - Whether the one header-less `tilePositions.csv` in the brain is the smoke-test section Dave edited (Dave to check).
 - "Missing plane" warnings (about 10,500 in the 2026-12-06 log, 29,450 in job 65927549), where Bio-Formats falls back to `TiffReader` for the plane count. The 1050 setups turned out to be 525 tiles × 2 channels.
