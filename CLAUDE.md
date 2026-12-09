@@ -84,7 +84,7 @@ An empty `exit_code` in `steps.csv` means the step is still running or was kille
   - stitch: `no_output` (no fused TIFF), `oversized` (`bbox_ratio` > `OVERSIZED_RATIO` = 1.5), `ok`, or `unchecked` (no outcome file, or size couldn't be judged; never counted as `ok`);
   - positions/convert: `no_output` if `output_bytes` is 0, else `ok`.
   - Thresholds live in `collect_steps.py`, so they can be changed and re-applied without rerunning anything.
-- **Tested** locally by backfilling the 20 baseline stitches (reading `stitched/` and the logs over the Z: mount, into a local copy of `prof_brain`): 13 `ok`, 5 `no_output`, 2 `oversized`, matching the log analysis exactly. Good stitches have `bbox_ratio` 1.05–1.13; 0098 and 0163 have 3.38 and 5.17. Also tested: status rules for every case, TIFF reading (little/big-endian, BigTIFF, ImageJ), and a stitch with no output dir. **Not yet run inside a SLURM job.**
+- **Tested** locally by backfilling the 20 baseline stitches (reading `stitched/` and the logs over the Z: mount, into a local copy of `prof_brain`), then for real on the HPC: 13 `ok`, 5 `no_output`, 2 `oversized`, matching the log analysis exactly. Good stitches have `bbox_ratio` 1.05–1.13; 0098 and 0163 have 3.38 and 5.17. Also tested: status rules for every case, TIFF reading (little/big-endian, BigTIFF, ImageJ), and a stitch with no output dir. **Not yet run inside a SLURM job.**
 - **Self-test on a node:** generate from `profiling/timing_selftest.ijm` (two `run("Collect Garbage")` calls), run the result through the Fiji launcher, and check `stages/` and `runinfo/`.
 
 `steps.csv` columns:
@@ -198,7 +198,7 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 **20-section baseline run (acceptance criterion 2, 2026-12-08, complete):**
 - **Sections:** brain `delaune_220501_hml_old_young_female_male`, 20 sections spread evenly: `-n` indices 8, 21, …, 255, every 13th of the sorted subdirectories. `-n` counts from 1 and section names from 0000, so `-n 8` is section 0007.
 - **Batches:** batch 1 was `-n 8,21,34,47,60` (sections 0007–0059, run alone); the other 15 (0072–0254) were submitted together about 50 min later and overlapped.
-- **Settings:** `-x`, `-p ./prof_brain`, `-c ./conv -s ./stitched` on `/nemo/stp`, repo commit `dc33116`. `/tmp` and `$TMPDIR` are node-local (`/dev/mapper/system-tmp`), so they can't hold `-c` or `-s`: conversion and stitch run on different nodes.
+- **Settings:** `-x`, `-p ./prof_brain`, `-c ./conv -s ./stitched` on `/nemo/stp`, repo commit `dc33116` (so conversion ran in the *old* pixi environment; see "Conversion environment upgrade" below). `/tmp` and `$TMPDIR` are node-local (`/dev/mapper/system-tmp`), so they can't hold `-c` or `-s`: conversion and stitch run on different nodes.
 - **Outputs:** converted and stitched outputs are temporary, to be deleted. Only `prof_brain` is kept. **Before deleting `stitched/`, copy the 20 `*_dataset.xml` files (about 1.4 MB each) into `prof_brain`:** they hold the pairwise links and final tile transforms that the alignment analysis below came from. They were still in `stitched/` on 2026-12-09.
 - **Rows:** 10,520 (20 × 525 conversions + 20 stitches), all exit 0, none timed out, none incomplete; 100 stage rows; identical run info in all 20 stitches (ImageJ 2.18.0/1.54p, Java 21.0.2, `ij_threads` 6, `max_heap_bytes` 96 GiB, i.e. 75% of the 128 GB request).
 - **Stitch jobs:** 65971645, 65971731, 65971826, 65971915, 65971925, 65977062, 65977148, 65977238, 65977241, 65977323, 65977405, 65977566, 65977569, 65977729, 65977733, 65977896, 65977990, 65978622, 65978631, 65978634 (sections in order). Logs are `slurm-<jobid>.out` in the HPC repo copy.
@@ -246,9 +246,27 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 - **Dependent on alignment, report with that caveat:** `optimize` time (depends on how many bad links are dropped), fusion time, RAM and output size (scale with the bounding box, which is about 10% too large even in good sections), and the 35% failure rate, which is itself a real cost (reruns).
 - Once parameters are fixed, rerun a few sections of **this same brain** (a good, a crashed and an oversized one) for representative `optimize`/fusion figures and a before/after comparison on identical data. A dataset known to stitch well is useful as a control, not as a replacement.
 
+**Conversion environment upgrade (2026-12-09, commit `c7571e4`, kept deliberately):** `pixi.lock` was re-solved, changing the environment `ome_convert.sh` runs in (`pixi run --frozen`). Every run before it, including the 20-section baseline, used the old lock.
+
+| Package (linux-64) | Before (`dc33116`) | After (`c7571e4`) |
+|---|---|---|
+| python | 3.13.13 | 3.13.18 |
+| bioio | 3.3.0 / 3.4.0 | 3.7.1 |
+| bioio_base | 3.3.0 / 3.4.0 | 3.6.0 |
+| bioio_ome_tiff | 1.4.0 | 1.5.0 |
+| ome_types | 0.6.3 | 0.7.0 |
+| tifffile | 2026.4.11 / 2026.7.14 | 2026.11.26 |
+| numpy | 2.4.4 / 2.5.1 | 2.5.5 |
+| pandas | 3.1.2 | 3.1.2 |
+
+(Where two versions are listed, the old lock held both, for different platforms or dependency sets.)
+- Conversion figures from runs after this aren't strictly comparable with the baseline's. Label each run with its lock commit (`repo_commit` in run info is recorded only for stitches).
+- Run `pixi install` once on a login node after pulling, before submitting. Otherwise the first conversion tasks of the array all try to install the new environment at once on the shared filesystem.
+- Check the next conversion log for the `ome_types` `Unrecognized fields for type ...TiffData` warning: 0.7.0 may behave differently (see "Missing plane" below).
+
 **Still open:**
 - **WP3 on the HPC:**
-  - Backfill the baseline into the real `prof_brain` while `stitched/` still exists (run from the repo root on the HPC), then re-run `collect_steps.py prof_brain`:
+  - **Done (2026-12-09):** the baseline was backfilled into the real `prof_brain` with the loop below, and `collect_steps.py prof_brain` gave `stitch: 13 ok, 5 no_output, 2 oversized` and `convert: 10500 ok`, identical to the local test. So acceptance criterion 2 (≥ 20 sections with honest `status`) is met. Kept for reference, for backfilling other past stitches:
     ```
     B=delaune_220501_hml_old_young_female_male
     while read s j; do
@@ -277,7 +295,7 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
     0254 65978634
     EOF
     ```
-  - Confirm it inside a real job: the next profiled stitch should write `outcome/`, find its log through `scontrol`, and show as FAILED in sacct only if Fiji's command exited non-zero.
+  - Still to do: confirm it inside a real job. The next profiled stitch should write `outcome/`, find its log through `scontrol`, and show as FAILED in sacct only if Fiji's command exited non-zero.
 - **Alignment:** confirm the real pixel size, then try the shift limit (above) on one good, one crashed and one oversized section. Look at a "good" fused image (e.g. 0020) at the tile seams to confirm by eye that it's misaligned.
 - Whether the one header-less `tilePositions.csv` in the brain is the smoke-test section Dave edited (Dave to check).
 - "Missing plane" warnings (about 10,500 in the 2026-12-06 log, 29,450 in job 65927549), where Bio-Formats falls back to `TiffReader` for the plane count. The 1050 setups turned out to be 525 tiles × 2 channels.
