@@ -151,18 +151,41 @@ def available_fields():
     return {f.lower() for f in out.split()}
 
 
-def run_sacct(args):
-    known = available_fields()
-    fields = BASE_FIELDS + [f for f in OPTIONAL_FIELDS if f.lower() in known]
+class SacctError(Exception):
+    pass
+
+
+def sacct_command(args, fields):
     cmd = ["sacct", "--parsable2", "--noheader", "--name=" + ",".join(JOB_NAMES),
            "--starttime=" + args.start, "--endtime=" + args.end, "--format=" + ",".join(fields)]
     if args.all_users:
         cmd.append("--allusers")
     elif args.user:
         cmd.append("--user=" + args.user)
-    out = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         universal_newlines=True, check=True).stdout
-    return "# " + " ".join(cmd) + "\n" + out
+    return cmd
+
+
+def run_sacct(args):
+    """Run sacct; if it fails with the optional fields, retry with the base fields only."""
+    try:
+        known = available_fields()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print("warning: sacct --helpformat failed ({}); not requesting optional fields".format(exc),
+              file=sys.stderr)
+        known = set()
+    attempts = [BASE_FIELDS + [f for f in OPTIONAL_FIELDS if f.lower() in known]]
+    if attempts[0] != BASE_FIELDS:
+        attempts.append(BASE_FIELDS)
+    for fields in attempts:
+        cmd = sacct_command(args, fields)
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        if proc.returncode == 0:
+            if proc.stderr.strip():
+                print("sacct said: " + proc.stderr.strip(), file=sys.stderr)
+            return "# " + " ".join(cmd) + "\n" + proc.stdout
+        print("sacct failed (exit {}): {}\n  command: {}".format(
+            proc.returncode, proc.stderr.strip() or "(no message)", " ".join(cmd)), file=sys.stderr)
+    raise SacctError("sacct failed; see its message above")
 
 
 def parse_sacct(text):
@@ -455,7 +478,11 @@ def main(argv=None):
         with open(args.sacct_file) as handle:
             raw = handle.read()
     else:
-        raw = run_sacct(args)
+        try:
+            raw = run_sacct(args)
+        except (OSError, SacctError) as exc:
+            print("error: {}".format(exc), file=sys.stderr)
+            return 1
         with open(raw_path, "w") as handle:
             handle.write(raw)
         print("Saved sacct output to {}".format(raw_path))
