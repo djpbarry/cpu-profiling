@@ -18,6 +18,25 @@ usage() {
     exit 1
 }
 
+# Compress ascending integers (arguments) into a SLURM array spec of ranges, e.g.
+# 0 1 2 3 7 9 10 -> "0-3,7,9-10". The same tasks as a plain comma list, but short:
+# sbatch refuses an --array value of a few thousand characters ("parameter too
+# long"), which a comma list of every tile reaches at about 1,000 tiles.
+compress_indices() {
+    local spec="" start="" prev=""
+    for i in "$@"; do
+        if [ -n "$prev" ] && [ "$i" -eq $((prev + 1)) ]; then
+            prev=$i
+            continue
+        fi
+        [ -n "$start" ] && spec+="${spec:+,}$start$([ "$prev" -ne "$start" ] && echo "-$prev")"
+        start=$i
+        prev=$i
+    done
+    [ -n "$start" ] && spec+="${spec:+,}$start$([ "$prev" -ne "$start" ] && echo "-$prev")"
+    echo "$spec"
+}
+
 # Parse flags
 INPUT_BASE_DIR=""
 CONVERTED_BASE_DIR=""
@@ -131,7 +150,7 @@ for INPUT_DIR in "${dirs[@]}"; do
         if [ "${#missing_indices[@]}" -eq 0 ]; then
             array_spec=""
         else
-            array_spec=$(IFS=,; echo "${missing_indices[*]}")
+            array_spec=$(compress_indices "${missing_indices[@]}")
         fi
     fi
 
@@ -153,6 +172,10 @@ for INPUT_DIR in "${dirs[@]}"; do
         positions_job_id=$(sbatch --export=INPUT_DIR="$INPUT_DIR""$positions_export""$profile_export" \
                                   --parsable \
                                   prepare_positions.sh)
+        if [ $? -ne 0 ] || [ -z "$positions_job_id" ]; then
+            echo "Error: positions job submission failed for $INPUT_DIR - skipping this section"
+            continue
+        fi
         echo "Submitted positions job $positions_job_id for $INPUT_DIR"
     fi
 
@@ -163,6 +186,13 @@ for INPUT_DIR in "${dirs[@]}"; do
         conv_args=(--array="$array_spec" --export=INPUT_DIR="$INPUT_DIR",OUTPUT_DIR="$CONVERTED_DIR""$positions_export""$pixel_export""$profile_export" --parsable)
         [ -n "$positions_job_id" ] && conv_args+=(--dependency=afterok:"$positions_job_id")
         conv_job_id=$(sbatch "${conv_args[@]}" ome_convert.sh)
+        # Without this check, a failed submission leaves conv_job_id empty, which reads
+        # as "nothing to convert", and the stitch is submitted with no dependency.
+        if [ $? -ne 0 ] || [ -z "$conv_job_id" ]; then
+            echo "Error: conversion job submission failed for $INPUT_DIR - skipping this section"
+            [ -n "$positions_job_id" ] && echo "  (positions job $positions_job_id was submitted and will still run)"
+            continue
+        fi
         echo "Submitted conversion job $conv_job_id for $INPUT_DIR (tiles: $array_spec)"
     fi
 

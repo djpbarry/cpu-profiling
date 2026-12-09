@@ -35,7 +35,7 @@ Key invariant: **stage positions and tile/z indices are correlated by row positi
 
 ## Profiling fork
 
-This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing), extended per `brainsaw_profiling_fork_plan.md` to measure CPU core-hours, peak RAM and peak disk per step. **With profiling off, the pipeline must behave exactly like upstream**: every hook in an upstream file is inert unless `PROFILE_DIR` is set. New code lives in `profiling/`. The only exceptions are the four parent-repo changes listed next, which must be ported upstream so the two stay in step.
+This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing), extended per `brainsaw_profiling_fork_plan.md` to measure CPU core-hours, peak RAM and peak disk per step. **With profiling off, the pipeline must behave exactly like upstream**: every hook in an upstream file is inert unless `PROFILE_DIR` is set. New code lives in `profiling/`. The only exceptions are the five parent-repo changes listed next, which must be ported upstream so the two stay in step.
 
 **Enabling it:** `./submit_all_jobs.sh ... -p <profile_dir>`. `submit_all_jobs.sh` refuses a profiling dir inside the input base dir, creates `<profile_dir>/steps/`, and appends `PROFILE_DIR=<abs path>` to each step job's `--export` list. Afterwards, `python3 profiling/collect_steps.py <profile_dir>` merges the per-step files into `<profile_dir>/steps.csv` (safe to re-run at any time).
 
@@ -45,7 +45,13 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
 3. **`submit_all_jobs.sh -t <positions_dir>`**, plus `POSITIONS_CSV` in `prepare_positions.sh`/`ome_convert.sh` and `mat_to_csv.py --output`. A feature: lets the pipeline run on **read-only raw data**, which is the normal case for shared project storage. Upstream can't run on such data at all: the positions job has to write `tilePositions.csv` into the raw section directory.
 4. **`submit_all_jobs.sh -r <pixel_size_xy_um>`**, plus `PIXEL_SIZE_XY` in `ome_convert.sh`. A feature: upstream never passes `--pixel-size-xy`, so every tile is calibrated as 1.0 µm/px whatever the scope setting (0.98 for JKAW216, 0.999 for `delaune`).
 
-All four keep upstream's behaviour when not triggered: no header, no averaging, no `-t`, no `-r`.
+5. **Array-spec compression and submission guard** in `submit_all_jobs.sh` (2026-12-09). A bug fix. Upstream passed `--array` a comma list of every tile index, which `sbatch` refuses at about 1,000 tiles (`allocation failure: Pathname of a file, directory or other parameter too long`, confirmed on nemo with `--test-only` and 1,218 indices). With the conversion job ID then empty, upstream submitted the stitch with no dependency, on an empty directory. The fix:
+   - `compress_indices` turns the missing tiles into ranges, e.g. `0-1217` or `3-4,6-9`: the same tasks, in a short string;
+   - a failed positions or conversion `sbatch` now skips the section with an error, instead of submitting an unguarded stitch.
+
+   Tested locally with a stub `sbatch` that refuses `--array` values over 4,000 characters: a 1,218-tile section, a partly converted one and a 3-tile one all get correct ranges and `afterok` stitches, and a failed conversion submission submits no stitch. `-f` lists are passed through as given.
+
+All five keep upstream's behaviour when not triggered: no header, no averaging, no `-t`, no `-r`, and the same set of array tasks, now written as ranges.
 
 **Upstream files touched by profiling hooks (all inert without `PROFILE_DIR`):**
 - `submit_all_jobs.sh`: `-p` flag; `$profile_export` appended to the three `--export` lists (empty string without `-p`).
@@ -367,7 +373,7 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
   - `--array` is given a comma list of every index: about 5,800 characters for 1,200 tiles, against about 2,500 for `delaune`'s 525, which worked.
   - `sbatch` presumably refused it. The error message was on Dave's terminal and hasn't been confirmed.
   - With `conv_job_id` empty, the script treats the section as "nothing to convert" and submits the stitch **with no dependency**. Both stitches ran immediately, logged `Invalide input path …/conv_jk/JKAW216-0120`, and exited 0. WP3 marked them `no_output` (`no dataset XML`).
-  - Needed fix (parent-repo change, not yet made): compress the index list to ranges (`0-1217`), and skip the section if the conversion `sbatch` fails.
+  - Confirmed: `sbatch --test-only --array=$(seq -s, 0 1217)` gives `allocation failure: Pathname of a file, directory or other parameter too long`. Fixed by parent-repo change 5 (array ranges and the submission guard). To finish this run, rerun 0120 and 0150 with it.
 - **0260 (266 tiles) worked end to end:**
   - positions step and `-t` (3 CSVs in `positions_jk/`, raw data untouched);
   - ScanImage fix (log: `re-read as T=1, C=1, Z=8 (framesPerSlice=2 averaged by 2); bioio read (2, 1, 4)`, stage Z 2080);
@@ -383,7 +389,7 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 **Decision (Dave, 2026-12-09): JKAW216 is the benchmark dataset from now on** (WP4 thread scaling, WP5 size ladder, and later runs). The `delaune` 20-section run stays as the "upstream as it stands" baseline.
 
 **Still open:**
-- **⚠ Port the four parent-repo changes** (header skip, `fix_scanimage_averaging`, `-t`, `-r`) to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing). See the list at the top of "Profiling fork". None has been ported yet.
+- **⚠ Port the five parent-repo changes** (header skip, `fix_scanimage_averaging`, `-t`, `-r`, array ranges and submission guard) to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing). See the list at the top of "Profiling fork". None has been ported yet.
 - **First JKAW216 run (done 2026-12-09; results in "First JKAW216 run" below):** three sections of different sizes. **`-n 121,151,261` selected sections 0120, 0150 and 0260:** JKAW216 sections are numbered from 0000, so `-n N` is section N−1, as for `delaune`. The command, run after `git pull` and `pixi install` on a login node:
   ```
   bash ./submit_all_jobs.sh -i /nemo/project/proj-lm-kohlj/working/brainsaw_data/JKAW216/rawData \
