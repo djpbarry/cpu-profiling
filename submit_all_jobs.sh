@@ -1,7 +1,7 @@
 #!/bin/bash
 
 usage() {
-    echo "Usage: ./submit_all_jobs.sh -i <input_base_dir> -c <converted_base_dir> -s <stitched_base_dir> -j <fiji_path> [-l label_filter] [-f array_indices] [-n section_indices] [-x] [-p profile_dir] [-t positions_base_dir]"
+    echo "Usage: ./submit_all_jobs.sh -i <input_base_dir> -c <converted_base_dir> -s <stitched_base_dir> -j <fiji_path> [-l label_filter] [-f array_indices] [-n section_indices] [-x] [-p profile_dir] [-t positions_base_dir] [-r pixel_size_xy_um]"
     echo "  -i  Input base directory (required)"
     echo "  -c  Converted files base directory (required)"
     echo "  -s  Stitched output base directory (required)"
@@ -13,6 +13,8 @@ usage() {
     echo "  -p  Profiling output directory (optional; fork only). Records each step's cost there."
     echo "  -t  Positions directory (optional; fork only). A tilePositions.csv generated from"
     echo "      tilePositions.mat goes to <dir>/<section>/ instead of the (read-only?) input."
+    echo "  -r  XY pixel size in microns (optional; fork only, e.g. 0.98 from the acquisition"
+    echo "      recipe's VoxelSize). Default: convert_brainsaw_tiffs.py's 1.0."
     exit 1
 }
 
@@ -27,8 +29,9 @@ SECTION_INDICES=""
 CLEANUP=false
 PROFILE_DIR=""
 POSITIONS_BASE_DIR=""
+PIXEL_SIZE_XY=""
 
-while getopts "i:c:s:j:l:f:n:xp:t:" opt; do
+while getopts "i:c:s:j:l:f:n:xp:t:r:" opt; do
     case $opt in
         i) INPUT_BASE_DIR="$OPTARG" ;;
         c) CONVERTED_BASE_DIR="$OPTARG" ;;
@@ -40,9 +43,21 @@ while getopts "i:c:s:j:l:f:n:xp:t:" opt; do
         x) CLEANUP=true ;;
         p) PROFILE_DIR="$OPTARG" ;;
         t) POSITIONS_BASE_DIR="$OPTARG" ;;
+        r) PIXEL_SIZE_XY="$OPTARG" ;;
         *) usage ;;
     esac
 done
+
+# Fork (-r): pass the XY pixel size to the conversion jobs. Without -r this stays
+# empty, so the conversion --export list is exactly upstream's.
+pixel_export=""
+if [ -n "$PIXEL_SIZE_XY" ]; then
+    if ! [[ "$PIXEL_SIZE_XY" =~ ^[0-9]*\.?[0-9]+$ ]]; then
+        echo "Error: -r must be a positive number of microns (got '$PIXEL_SIZE_XY')"
+        exit 1
+    fi
+    pixel_export=",PIXEL_SIZE_XY=$PIXEL_SIZE_XY"
+fi
 
 # Check required arguments
 if [ -z "$INPUT_BASE_DIR" ] || [ -z "$CONVERTED_BASE_DIR" ] || [ -z "$STITCHED_BASE_DIR" ] || [ -z "$FIJI_PATH" ]; then
@@ -145,7 +160,7 @@ for INPUT_DIR in "${dirs[@]}"; do
     if [ -z "$array_spec" ]; then
         echo "Skipping conversion for $INPUT_DIR - all tiles already converted in $CONVERTED_DIR"
     else
-        conv_args=(--array="$array_spec" --export=INPUT_DIR="$INPUT_DIR",OUTPUT_DIR="$CONVERTED_DIR""$positions_export""$profile_export" --parsable)
+        conv_args=(--array="$array_spec" --export=INPUT_DIR="$INPUT_DIR",OUTPUT_DIR="$CONVERTED_DIR""$positions_export""$pixel_export""$profile_export" --parsable)
         [ -n "$positions_job_id" ] && conv_args+=(--dependency=afterok:"$positions_job_id")
         conv_job_id=$(sbatch "${conv_args[@]}" ome_convert.sh)
         echo "Submitted conversion job $conv_job_id for $INPUT_DIR (tiles: $array_spec)"

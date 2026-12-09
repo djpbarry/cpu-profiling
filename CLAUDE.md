@@ -35,19 +35,27 @@ Key invariant: **stage positions and tile/z indices are correlated by row positi
 
 ## Profiling fork
 
-This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing), extended per `brainsaw_profiling_fork_plan.md` to measure CPU core-hours, peak RAM and peak disk per step. **With profiling off, the pipeline must behave exactly like upstream**: every hook in an upstream file is inert unless `PROFILE_DIR` is set. New code lives in `profiling/`.
+This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing), extended per `brainsaw_profiling_fork_plan.md` to measure CPU core-hours, peak RAM and peak disk per step. **With profiling off, the pipeline must behave exactly like upstream**: every hook in an upstream file is inert unless `PROFILE_DIR` is set. New code lives in `profiling/`. The only exceptions are the four parent-repo changes listed next, which must be ported upstream so the two stay in step.
 
 **Enabling it:** `./submit_all_jobs.sh ... -p <profile_dir>`. `submit_all_jobs.sh` refuses a profiling dir inside the input base dir, creates `<profile_dir>/steps/`, and appends `PROFILE_DIR=<abs path>` to each step job's `--export` list. Afterwards, `python3 profiling/collect_steps.py <profile_dir>` merges the per-step files into `<profile_dir>/steps.csv` (safe to re-run at any time).
 
-**Upstream files touched (all inert without `PROFILE_DIR`):**
+**⚠ Changes that MUST also go to the parent repo ([brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing)).** These are not profiling hooks. They are bug fixes and opt-in features that the pipeline itself needs, made here first. Until they're ported, upstream has the bugs and lacks the options, so port them (or offer them as PRs) and record here when each one lands:
+1. **`tilePositions.csv` header skip** in `convert_brainsaw_tiffs.py` (`load_positions`). A bug fix: without it, a header row crashes tile 1 and silently shifts every other tile's position. See "Input data gotcha" below.
+2. **`fix_scanimage_averaging`** in `convert_brainsaw_tiffs.py`. A bug fix: ScanImage stacks saved with frame averaging (e.g. JKAW216) are otherwise read as T=2, Z=4 instead of T=1, Z=8. See "Candidate second dataset: JKAW216" below.
+3. **`submit_all_jobs.sh -t <positions_dir>`**, plus `POSITIONS_CSV` in `prepare_positions.sh`/`ome_convert.sh` and `mat_to_csv.py --output`. A feature: lets the pipeline run on **read-only raw data**, which is the normal case for shared project storage. Upstream can't run on such data at all: the positions job has to write `tilePositions.csv` into the raw section directory.
+4. **`submit_all_jobs.sh -r <pixel_size_xy_um>`**, plus `PIXEL_SIZE_XY` in `ome_convert.sh`. A feature: upstream never passes `--pixel-size-xy`, so every tile is calibrated as 1.0 µm/px whatever the scope setting (0.98 for JKAW216, 0.999 for `delaune`).
+
+All four keep upstream's behaviour when not triggered: no header, no averaging, no `-t`, no `-r`.
+
+**Upstream files touched by profiling hooks (all inert without `PROFILE_DIR`):**
 - `submit_all_jobs.sh`: `-p` flag; `$profile_export` appended to the three `--export` lists (empty string without `-p`).
 - `prepare_positions.sh`, `ome_convert.sh`, `run_bigstitcher.sh`: a `profile=()` array, set to a `profiling/wrap.py ... --` prefix only when `PROFILE_DIR` is set, placed in front of the step's command (`"${profile[@]}" <command>`). In `run_bigstitcher.sh` the prefix wraps the whole `timeout 119m fiji ...`, and the job still ends with `exit 0`.
 - `run_bigstitcher.sh` (WP2): `macro=./Run_BigStitcher.ijm`. Only when `PROFILE_DIR` is set, it's replaced with the path that `profiling/stitch_setup.py` prints, if that script succeeds. Fiji is called with `-macro "$macro"`, so without profiling the command is exactly upstream's.
 - `run_bigstitcher.sh` (WP3): `rc=$?` after the Fiji command. Only when `PROFILE_DIR` is set, it then runs `profiling/stitch_check.py` and ends with `exit "$rc"`; otherwise it reaches upstream's `exit 0`. The plan's separate `--strict-exit` flag was folded into `PROFILE_DIR`, since the plan says profiling runs always set it. Nothing depends on the stitch with `afterok` (cleanup uses `afterany`), so a non-zero exit changes only SLURM's recorded state.
-- `convert_brainsaw_tiffs.py`: not hooks but two bug fixes, both **still to be made in the parent repo** ([brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing)):
-  - `load_positions` skips a header row if there is one (see "Input data gotcha" below);
-  - `fix_scanimage_averaging` (2026-12-09) rebuilds stacks that bioio/`tifffile` misread when ScanImage averaged frames on saving (see "Candidate second dataset: JKAW216" below).
-- **`-t <positions_dir>` (2026-12-09), a feature, not a hook; worth offering upstream:** for read-only raw data (e.g. JKAW216 on `proj-lm-kohlj`, where Dave has no write access).
+- Not instrumented: the optional cleanup job (an inline `--wrap` in `submit_all_jobs.sh`), and positions jobs skipped because `tilePositions.csv` already exists.
+
+**Details of the parent-repo changes 3 and 4 (the bug fixes 1 and 2 are described where they were found):**
+- **`-t <positions_dir>` (2026-12-09; parent-repo change 3).** Needed because Dave has no write access to JKAW216's raw data on `proj-lm-kohlj`.
   - A `tilePositions.csv` *already* in the input section directory is still used as is, read-only, with no positions job. Only when there isn't one does the generated CSV go to `<positions_dir>/<section>/tilePositions.csv`.
   - That path is passed as `POSITIONS_CSV` in the positions and conversion jobs' `--export` lists, only in that case. `prepare_positions.sh` then calls `mat_to_csv.py --output "$POSITIONS_CSV"` (new optional argument; creates the directory), and `ome_convert.sh` reads `${POSITIONS_CSV:-${INPUT_DIR}/tilePositions.csv}`.
   - Not the converted directory, because BigStitcher's automatic loader is pointed at that whole directory and could take a CSV for an image. A separate directory also survives `-x` cleanup.
@@ -56,7 +64,16 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
     - with `-t`, only sections without a CSV are redirected;
     - a rerun skips the positions job and points conversion at the redirected CSV;
     - `mat_to_csv.py --output` on JKAW216's `.mat` gives a byte-identical CSV.
-- Not instrumented: the optional cleanup job (an inline `--wrap` in `submit_all_jobs.sh`), and positions jobs skipped because `tilePositions.csv` already exists.
+- **`-r <pixel_size_xy_um>` (2026-12-09; parent-repo change 4).**
+  - `submit_all_jobs.sh` checks the value is a positive number, then appends `PIXEL_SIZE_XY=<value>` to the conversion jobs' `--export` list. `ome_convert.sh` passes `--pixel-size-xy` to `convert_brainsaw_tiffs.py` only when that is set.
+  - Take the value from the acquisition recipe's `VoxelSize` / `micronsPerPixel`.
+  - **Z is deliberately not exposed.** `Run_BigStitcher.ijm`'s fusion doesn't ask BigStitcher to preserve anisotropy, so a real z spacing (5 µm for JKAW216, 8 µm for `delaune`, against the 1.0 default) would probably make fusion resample each stack about 5–8× in z, a large change to cost and output. That needs its own decision, and a test.
+  - With `-r 0.98` the z/xy anisotropy is 1.0/0.98 = 1.02, so fusion's z sampling barely changes.
+  - Tested locally (2026-12-09):
+    - without `-r`, every `sbatch` call and job command is identical to the previous commit;
+    - `-r abc` is refused before anything is submitted;
+    - with `-r 0.98` the conversion command gains `--pixel-size-xy 0.98`;
+    - a JKAW216 tile converted with it reads back as `PhysicalPixelSizes(Z=1.0, Y=0.98, X=0.98)`.
 
 **`profiling/wrap.py` (WP1):** runs the step command as a child, waits with `wait4()`, and exits with the child's status (signal deaths as 128+N), so `afterok` dependencies behave as before. It must run under the nodes' system `python3` (standard library only, Python ≥ 3.6, Linux only) so it doesn't depend on pixi. It never stops a step from running: if recording fails it warns on stderr. It writes one CSV per step to `<profile_dir>/steps/<section>__<step>__<jobid>[_<taskid>].csv` (atomically, via a temp file), never to one shared file, because concurrent appends from array tasks aren't safe on network filesystems.
 
@@ -342,12 +359,12 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
     - `tifffile` comes in through `bioio-tifffile`, so `pixi.toml` is unchanged.
   - `delaune` tiles read correctly as `(1, 2, 5, 854, 854)`. Not yet checked on a raw `delaune` tile that the fix leaves them untouched (no raw `delaune` data on the desktop mounts).
 - **Local-only gotcha:** on Windows the converter crashes printing `→` (cp1252 console); set `PYTHONIOENCODING=utf-8`. Not an issue on the Linux nodes.
-- **Pixel size:** at 0.98 µm/px the pipeline's 1.0 default is 2% off for this scope configuration (zoom 3×), about 5.4 px per tile step: a quarter of the 20 px overlap. Unlike `delaune` (0.999 µm/px), this matters. Passing the real value needs `ome_convert.sh` to pass `--pixel-size-xy`, an upstream change; decide before benchmarking whether to (it changes alignment, not cost).
+- **Pixel size:** at 0.98 µm/px the pipeline's 1.0 default is 2% off for this scope configuration (zoom 3×), about 5.4 px per tile step: a quarter of the 20 px overlap. Unlike `delaune` (0.999 µm/px), this matters. Use `submit_all_jobs.sh -r 0.98` (parent-repo change 4) to pass the real value. It should change alignment, not cost; compare one section with and without it to check.
 
 **Decision (Dave, 2026-12-09): JKAW216 is the benchmark dataset from now on** (WP4 thread scaling, WP5 size ladder, and later runs). The `delaune` 20-section run stays as the "upstream as it stands" baseline.
 
 **Still open:**
-- **Parent-repo fixes:** port the `tilePositions` header skip and `fix_scanimage_averaging` to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing), and offer `-t`.
+- **⚠ Port the four parent-repo changes** (header skip, `fix_scanimage_averaging`, `-t`, `-r`) to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing). See the list at the top of "Profiling fork". None has been ported yet.
 - **First JKAW216 run (end-to-end check of the ScanImage fix, the positions step, `-t` and WP3's in-job check):** three sections of different sizes. `-n` equals the section number here, because the `JKAW216-*` directories sort before `averageDir` and `stitchitPreProcessingFiles`. After `git pull` and `pixi install` on a login node:
   ```
   bash ./submit_all_jobs.sh -i /nemo/project/proj-lm-kohlj/working/brainsaw_data/JKAW216/rawData \
@@ -355,7 +372,7 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
     -j /nemo/stp/lm/working/barryd/hpc/fiji-latest-20261123/Fiji/fiji-java21.sh \
     -n 121,151,261 -p ./prof_jk
   ```
-  Pixel size: still undecided whether to pass 0.98 µm (see JKAW216 above); as written, it uses upstream's 1.0 default.
+  **Submitted by Dave on 2026-12-09, before `-r` existed, so it uses the 1.0 µm default.** Later JKAW216 runs should add `-r 0.98`. Rerunning one of these sections with it would show whether pixel size changes cost (expected: no) or alignment (expected: yes).
 - **Check that the ScanImage fix leaves `delaune` untouched,** on the HPC from the repo root (should print `True`):
   ```
   pixi run --frozen python -c "from pathlib import Path; import numpy as np; from bioio import BioImage; from convert_brainsaw_tiffs import fix_scanimage_averaging as f; p = Path('/nemo/project/proj-miguel-aliaga-brainsaw/data/delaune_220501_hml_old_young_female_male/rawData/delaune_220501_hml_old_young_female_male-0007/delaune_220501_hml_old_young_female_male-0007_00001.tif'); d = np.asarray(BioImage(p).data); print(d.shape, f(p, d) is d)"
