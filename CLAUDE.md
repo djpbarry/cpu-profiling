@@ -44,7 +44,9 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
 - `prepare_positions.sh`, `ome_convert.sh`, `run_bigstitcher.sh`: a `profile=()` array, set to a `profiling/wrap.py ... --` prefix only when `PROFILE_DIR` is set, placed in front of the step's command (`"${profile[@]}" <command>`). In `run_bigstitcher.sh` the prefix wraps the whole `timeout 119m fiji ...`, and the job still ends with `exit 0`.
 - `run_bigstitcher.sh` (WP2): `macro=./Run_BigStitcher.ijm`. Only when `PROFILE_DIR` is set, it's replaced with the path that `profiling/stitch_setup.py` prints, if that script succeeds. Fiji is called with `-macro "$macro"`, so without profiling the command is exactly upstream's.
 - `run_bigstitcher.sh` (WP3): `rc=$?` after the Fiji command. Only when `PROFILE_DIR` is set, it then runs `profiling/stitch_check.py` and ends with `exit "$rc"`; otherwise it reaches upstream's `exit 0`. The plan's separate `--strict-exit` flag was folded into `PROFILE_DIR`, since the plan says profiling runs always set it. Nothing depends on the stitch with `afterok` (cleanup uses `afterany`), so a non-zero exit changes only SLURM's recorded state.
-- `convert_brainsaw_tiffs.py`: not a hook but a bug fix that is meant to go upstream too. `load_positions` skips a header row if there is one (see "Input data gotcha" below).
+- `convert_brainsaw_tiffs.py`: not hooks but two bug fixes, both **still to be made in the parent repo** ([brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing)):
+  - `load_positions` skips a header row if there is one (see "Input data gotcha" below);
+  - `fix_scanimage_averaging` (2026-12-09) rebuilds stacks that bioio/`tifffile` misread when ScanImage averaged frames on saving (see "Candidate second dataset: JKAW216" below).
 - Not instrumented: the optional cleanup job (an inline `--wrap` in `submit_all_jobs.sh`), and positions jobs skipped because `tilePositions.csv` already exists.
 
 **`profiling/wrap.py` (WP1):** runs the step command as a child, waits with `wait4()`, and exits with the child's status (signal deaths as 128+N), so `afterok` dependencies behave as before. It must run under the nodes' system `python3` (standard library only, Python ≥ 3.6, Linux only) so it doesn't depend on pixi. It never stops a step from running: if recording fails it warns on stderr. It writes one CSV per step to `<profile_dir>/steps/<section>__<step>__<jobid>[_<taskid>].csv` (atomically, via a temp file), never to one shared file, because concurrent appends from array tasks aren't safe on network filesystems.
@@ -270,9 +272,20 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 - **The shift limit already exists but is off:** in `Run_BigStitcher.ijm`'s `Filter pairwise shifts` call, `max_shift_in_x/y/z=0 max_displacement=0` are passed, but only `filter_by_link_quality` is enabled. The limits apply only with their checkbox keys, probably `filter_by_shift_in_each_dimension` / `filter_by_total_shift_magnitude` (confirm the exact names with Fiji's macro recorder).
 - **Proposed parameter changes (not made; untested):**
   - Enable the per-dimension shift limit at about 30 px in x and y (half the overlap), keeping r ≥ 0.2. On this data that removes almost every link, and the two-round optimisation places unconnected tiles by stage metadata, which is probably better than the current result.
-  - Check the real BrainSaw pixel size against the acquisition settings. If it isn't 1.0 µm, stage µm map to the wrong pixel offsets and the real overlap isn't 61 px.
+  - ~~Check the real pixel size~~ **Done (2026-12-09): not the cause.** See "`delaune`'s acquisition recipe" below.
   - Possibly exclude corner pairs (`minimal_overlap` is 0) and compute pairwise shifts at full resolution.
   - These are upstream changes, like the `tilePositions` fix: with profiling off the pipeline would no longer match today's upstream.
+
+**`delaune`'s acquisition recipe (confirmed 2026-12-09):**
+- **Where:** `/nemo/project/proj-miguel-aliaga-brainsaw/data/recipe_delaune_hml_mcherry_16sept_1_260916_104611.yml`, the parent of the brain directory. Despite the file name, its `sample.ID` is `delaune_220501_hml_old_young_female_male`, and its `FrontLeft` (19.79858, 6.87695) is tile 1's stage position. The "220501" in the brain name isn't a date; acquisition started 2026-05-01.
+- **Settings:**
+  - `tiled: manual ROI`: the full 21 × 25 grid, hence the background;
+  - 262 sections, 40 µm thick;
+  - 854 × 854 px tiles at **0.999 µm/px** (FOV 852.8 µm), 0.7931 mm step, `overlapProportion` 0.07, so the overlap really is about 60 px;
+  - 5 optical planes 8 µm apart (the pipeline assumes 1 µm; affects only z scaling within a stitch);
+  - channels 1 and 2; ScanImage 2023.0.0; no frame averaging (`averageEveryNframes` 1), consistent with its tiles reading correctly.
+- **So pixel size doesn't explain the misalignment:** the 1.0 µm default is 0.1% off (< 1 px per tile step).
+- **Rotation:** `StitchingParameters.affineMat` has the same 1.5° rotation (0.0262 rad) as JKAW216, so it's an instrument property. Across an 854 px tile it skews content by up to about 22 px, a third of the overlap. BigStitcher's translation-only model can't correct it, so it may degrade phase correlation, but background tiles remain the main explanation.
 
 **What the baseline is good for:**
 - Keep it as the baseline for **upstream as it stands**; don't swap in a cleaner dataset, which would hide a problem real whole-brain runs have.
@@ -298,7 +311,38 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 - Run `pixi install` once on a login node after pulling, before submitting. Otherwise the first conversion tasks of the array all try to install the new environment at once on the shared filesystem.
 - Check the next conversion log for the `ome_types` `Unrecognized fields for type ...TiffData` warning: 0.7.0 may behave differently (see "Missing plane" below).
 
+**Candidate second dataset: JKAW216 (checked 2026-12-09, from Dave's desktop mount):**
+- **Where:**
+  - HPC: `/nemo/project/proj-lm-kohlj/working/brainsaw_data/JKAW216/rawData`;
+  - Dave's desktop: `Y:\working\brainsaw_data\JKAW216\rawData`.
+  - The brain directory also has the acquisition recipe (`recipe_JKAW216_240806_152457.yml`), `scanSettings.mat`, `acqLog_JKAW216.txt` and StitchIt's own outputs (`stitchedImages_100`, `downsampled_stacks`): a reference stitch to compare against.
+- **Acquisition (recipe):**
+  - BakingTray/ScanImage 2020, Nikon 16×, 2024-08-06; 305 sections, 40 µm thick.
+  - `scanmode: tiled: auto-ROI`: only tissue is imaged, unlike `delaune`'s full 21 × 25 grids, which are mostly background.
+  - Tiles are 290 × 290 px at **0.98 µm/px** (FOV 284.3 µm), on a 264.37 µm stage step, so `overlapProportion` 0.07, about 20 px of overlap (10 px at the pairwise step's 2× downsampling).
+  - 8 optical planes 5 µm apart; 2 channels active, but only channel 2 saved (`channelSave = 2`), 2 frames averaged per plane.
+  - StitchIt's parameters include an `affineMat` with a 0.0262 rad (1.5°) rotation, which BigStitcher's translation-only model ignores.
+- **Size:** 307 section directories (305 sections). Sampling every 10th: 266–1,364 tiles per section (median 980), 0.37–1.89 GB, about 1.38 MB per tile. So roughly 1.3 GB per section and ~400 GB per brain, against `delaune`'s 525 tiles and 7.68 GB per section.
+- **Format** matches the pipeline: `JKAW216-NNNN_TTTTT.tif` and `tilePositions.mat` per section, with no CSV, so the positions step would run. `mat_to_csv.py` gives 6 columns with no header, one row per tile (1,218 for section 0150), positions in mm.
+- **Conversion problem:** tested locally on section 0150's first tile, in a scratch copy.
+  - bioio (via `bioio_tifffile` → `tifffile`'s ScanImage parser) reads the 8 pages as **T=2, C=1, Z=4**. `tifffile`'s series is `(4, 2, 290, 290)` `ZTYX`, from `framesPerSlice = 2`, ignoring that `logAverageFactor = 2` already averaged each pair; the page frame numbers are 2, 4, …, 16. The truth is 8 z-planes, 1 timepoint (`numSlices = 8`, recipe 8 × 5 µm).
+  - Unfixed, `convert_brainsaw_tiffs.py` would write 2 timepoints of 4 planes, and BigStitcher would stitch each "timepoint" separately.
+  - **Fixed in the fork (2026-12-09), still to be fixed upstream:** `fix_scanimage_averaging` reads the ScanImage settings with `tifffile` (`framesPerSlice`, `logAverageFactor`, `actualNumSlices`, `actualNumVolumes`, `channelSave`). Only when frames were averaged down to one per slice, *and* bioio's shape disagrees with those settings while holding the same number of pixels, does it rebuild the stack from the pages in ScanImage's order (volume, slice, channel). Every other file is returned untouched, so files that already read correctly can't change.
+    - Tested on section 0150's first tile: the output is `(1, 1, 8, 290, 290)`, every converted plane *z* equals raw page *z* exactly, and stage Z is now 150 × 8 = 1200.
+    - `tifffile.imread` itself returns the misread `(4, 2, 290, 290)`, so check planes against `TiffFile(...).pages`, not `imread`.
+    - `tifffile` comes in through `bioio-tifffile`, so `pixi.toml` is unchanged.
+  - `delaune` tiles read correctly as `(1, 2, 5, 854, 854)`. Not yet checked on a raw `delaune` tile that the fix leaves them untouched (no raw `delaune` data on the desktop mounts).
+- **Local-only gotcha:** on Windows the converter crashes printing `→` (cp1252 console); set `PYTHONIOENCODING=utf-8`. Not an issue on the Linux nodes.
+- **Pixel size:** at 0.98 µm/px the pipeline's 1.0 default is 2% off for this scope configuration (zoom 3×), about 5.4 px per tile step: a quarter of the 20 px overlap. Unlike `delaune` (0.999 µm/px), this matters. Passing the real value needs `ome_convert.sh` to pass `--pixel-size-xy`, an upstream change; decide before benchmarking whether to (it changes alignment, not cost).
+
+**Decision (Dave, 2026-12-09): JKAW216 is the benchmark dataset from now on** (WP4 thread scaling, WP5 size ladder, and later runs). The `delaune` 20-section run stays as the "upstream as it stands" baseline.
+
 **Still open:**
+- **Parent-repo fixes:** port the `tilePositions` header skip and `fix_scanimage_averaging` to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing).
+- **Check that the ScanImage fix leaves `delaune` untouched,** on the HPC from the repo root (should print `True`):
+  ```
+  pixi run --frozen python -c "from pathlib import Path; import numpy as np; from bioio import BioImage; from convert_brainsaw_tiffs import fix_scanimage_averaging as f; p = Path('/nemo/project/proj-miguel-aliaga-brainsaw/data/delaune_220501_hml_old_young_female_male/rawData/delaune_220501_hml_old_young_female_male-0007/delaune_220501_hml_old_young_female_male-0007_00001.tif'); d = np.asarray(BioImage(p).data); print(d.shape, f(p, d) is d)"
+  ```
 - **WP3 on the HPC:**
   - **Done (2026-12-09):** the baseline was backfilled into the real `prof_brain` with the loop below, and `collect_steps.py prof_brain` gave `stitch: 13 ok, 5 no_output, 2 oversized` and `convert: 10500 ok`, identical to the local test. So acceptance criterion 2 (≥ 20 sections with honest `status`) is met. Kept for reference, for backfilling other past stitches:
     ```
@@ -334,7 +378,7 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
   - Try `--all-users` (and `--log-dir` for other users' logs), to see whether anyone else runs the pipeline in production.
   - Check what the 3,520-task July arrays were (raw data location, tiles per section).
   - Check whether every upstream stitch ran into its timeout, or only these.
-- **Alignment:** confirm the real pixel size, then try the shift limit (above) on one good, one crashed and one oversized section. Look at a "good" fused image (e.g. 0020) at the tile seams to confirm by eye that it's misaligned.
+- **Alignment (upstream's concern, outside the fork's scope):** pixel size is ruled out (0.999 µm/px). Candidates left are background tiles (main) and the 1.5° rotation. Try the shift limit (above) on one good, one crashed and one oversized section. Look at a "good" fused image (e.g. 0020) at the tile seams to confirm by eye that it's misaligned.
 - Whether the one header-less `tilePositions.csv` in the brain is the smoke-test section Dave edited (Dave to check).
 - "Missing plane" warnings (about 10,500 in the 2026-12-06 log, 29,450 in job 65927549), where Bio-Formats falls back to `TiffReader` for the plane count. The 1050 setups turned out to be 525 tiles × 2 channels.
   - **Likely cause (upstream, found 2026-12-08):** each conversion logs `UserWarning: Unrecognized fields for type ...TiffData: {'the_z','the_t','the_c'}` and `...Pixels: {'tiff_data'}`. So `ome_types` silently drops all the TiffData that `build_ome_metadata` builds, and the converted tiles carry no plane-to-IFD mapping.

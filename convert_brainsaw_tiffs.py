@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import tifffile
 from bioio import BioImage
 from bioio.writers import OmeTiffWriter
 from ome_types import OME
@@ -43,6 +44,43 @@ def load_positions(csv_path: Path) -> pd.DataFrame:
         first_line = handle.readline()
     skip = 0 if _is_numeric_row(first_line) else 1
     return pd.read_csv(csv_path, header=None, skiprows=skip)
+
+
+def fix_scanimage_averaging(path: Path, data: np.ndarray) -> np.ndarray:
+    """Undo a misreading of ScanImage stacks whose frames were averaged when saved.
+
+    When ScanImage takes several frames per slice (framesPerSlice) and averages
+    them before saving (logAverageFactor), each saved page is one slice. tifffile's
+    ScanImage parser (used by bioio) ignores the averaging, so an 8-slice stack
+    with framesPerSlice = logAverageFactor = 2 reads as T=2, Z=4 instead of T=1,
+    Z=8 (seen in JKAW216). In that case the stack is rebuilt from the pages in
+    ScanImage's order (volume, slice, channel). Any other file is returned
+    unchanged, so stacks that read correctly (e.g. delaune) are not touched.
+    """
+    with tifffile.TiffFile(path) as tif:
+        frame_data = (tif.scanimage_metadata or {}).get("FrameData", {})
+        frames = frame_data.get("SI.hStackManager.framesPerSlice")
+        averaging = frame_data.get("SI.hScan2D.logAverageFactor")
+        slices = frame_data.get("SI.hStackManager.actualNumSlices")
+        volumes = frame_data.get("SI.hStackManager.actualNumVolumes") or 1
+        saved = frame_data.get("SI.hChannels.channelSave")
+        if not (frames and averaging and slices) or averaging <= 1 or frames % averaging:
+            return data
+        if frames // averaging != 1:
+            return data  # several frames kept per slice: a layout this fix doesn't handle
+        channels = len(saved) if isinstance(saved, (list, tuple)) else 1
+        expected = (volumes, channels, slices)
+        if data.shape[:3] == expected:
+            return data  # already read correctly
+        if data.size != volumes * channels * slices * data.shape[3] * data.shape[4]:
+            return data  # not the known misreading
+        pages = tif.asarray(key=range(len(tif.pages)))
+    if pages.shape[0] != volumes * slices * channels:
+        return data
+    stack = pages.reshape(volumes, slices, channels, *pages.shape[1:]).transpose(0, 2, 1, 3, 4)
+    print(f"ScanImage stack re-read as T={volumes}, C={channels}, Z={slices} "
+          f"(framesPerSlice={frames} averaged by {averaging}); bioio read {data.shape[:3]}")
+    return np.ascontiguousarray(stack)
 
 
 def get_stage_position(positions: pd.DataFrame, tile_index: int, z_index: int,
@@ -142,7 +180,7 @@ if __name__ == "__main__":
     # Load image
     print(f"Opening {args.input}")
     img = BioImage(args.input)
-    data = np.asarray(img.data)
+    data = fix_scanimage_averaging(args.input, np.asarray(img.data))
     num_z_slices = data.shape[2]  # TCZYX → index 2 is Z
 
     # Compute stage position
