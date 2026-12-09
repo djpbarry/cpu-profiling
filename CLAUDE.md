@@ -90,15 +90,15 @@ An empty `exit_code` in `steps.csv` means the step is still running or was kille
 - `wall_s` is ~10 s below sacct `Elapsed` (module load and job start-up); stitch `max_rss_mb` (696) agreed with sacct `MaxRSS` (711 MB).
 - Conversion: ~44 s wall, ~4 s CPU, ~245 MB peak RSS per tile; ~147 MB read per task against a 14.6 MB tile (mostly the Python env); output 6.8 MB.
 - **Input data gotcha: headers in `tilePositions.csv`.**
-  - The section's file had a header row (`positionArray_1..4`). Under upstream's `header=None` read, tile 1 crashes, and every other tile silently gets its neighbour's position.
+  - The section's file had a header row (`positionArray_1..6`). Under upstream's `header=None` read, tile 1 crashes, and every other tile silently gets its neighbour's position.
   - Dave removed that header, keeping a backup alongside as `tilePositions.with_header.csv.bak`.
-  - The brain `delaune_220501_hml_old_young_female_male` has 262 sections of 525 tiles each, 1.9 TB raw, and 261 of its CSVs have the header. These files match the pipeline before commit `ab333b1` (2026-07-17), which read columns by name. That commit switched to `header=None`, to match `mat_to_csv.py`, which writes no header.
+  - The brain `delaune_220501_hml_old_young_female_male` has 262 sections of 525 tiles each, 1.9 TB raw, and 261 of its CSVs have the header. Not yet known whether the one without is the smoke-test section Dave edited. These files match the pipeline before commit `ab333b1` (2026-07-17), which read columns by name. That commit switched to `header=None`, to match `mat_to_csv.py`, which writes no header.
   - **Fix (2026-12-08):** `convert_brainsaw_tiffs.py` `load_positions` now checks the first line. If it isn't numeric, the line is skipped (`skiprows=1`), and the rest is read with `header=None` exactly as before.
     - The header is never used for column names. The files have **6 columns** (`1,1,19.79858,6.87695,19.798711,6.876459`; the code uses columns 2 and 3). With a header of fewer names than that, pandas turns the extra leading columns into the index and shifts every column.
     - This shifting bit the first version of the fix (`header=0`) in an HPC test: tile 1 got `19798.711` instead of `19798.58`.
   - Tested locally in the pixi env with 6-column data: no header, a 4-name header, a 6-name header and a quoted header all give the reference positions.
   - Confirmed on the HPC (2026-12-08): with a header added, section 0001 tile 1 gave `X=19798.58, Y=-6876.95` and tile 300 gave `X=11074.436, Y=-6876.95`, identical to the header-less file.
-  - The real headers have 6 names (`positionArray_1..6`, e.g. section 0002), so `header=0` would also have worked on this data. `skiprows` is used anyway, because it doesn't depend on the header's width.
+  - The real headers all have 6 names, so `header=0` would also have worked on this data. `skiprows` is used anyway, because it doesn't depend on the header's width.
   - This is a bug fix to an upstream file, not a profiling hook, so it should go upstream as well, keeping the fork's diff to hooks.
 
 - First stitch attempts exited 0 with no output: the Fiji at `-j` had no working BigStitcher (an old `spim.fiji` plugin crashed with `VerifyError`; later, BigStitcher jars compiled for Java 21 couldn't load under Java 1.8). Fiji exits 0 even after macro errors, so only the presence of fused output shows success (WP3).
@@ -128,6 +128,8 @@ The command-line updater works through `fiji_java21.sh --update <command>`, for 
 - `MODIFIED`: almost every installed jar, because the updater no longer recognises the versions that came from Java-8.
 
 No BigStitcher-site files were listed, so those are up to date.
+
+To undo the deactivation, copy `db.xml.gz` back from the backup (`cp ../Fiji.app.bak-2026-12-07/db.xml.gz Fiji.app/`), then check that `list-update-sites | grep -v DISABLED` shows ImageJ, Fiji, Java-8 and BigStitcher again. (Moot now that profiling uses the "Latest" install below; the old `Fiji.app` and its backup are no longer needed.)
 
 Inference, supported by the fresh install below but not yet confirmed: the install's core (ImageJ 2.16.0 / 1.54p and its libraries) came from the Java-8 site, which overrode the old `ImageJ`/`Fiji` sites. The 2026-12-06 download looks like the Java-8 ("stable") Fiji distribution, with BigStitcher's Java 21 jars added on top. Removing Java-8 loses the core, and keeping it keeps `n5-3.5.1`. The current Java 21 core is probably on the disabled `Fiji-Latest` site (`https://sites.imagej.net/Fiji/`), but this hasn't been checked.
 
@@ -172,37 +174,65 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 - **Per section:** about 9.6 core-h allocated against about 1.5 used, and about 17.6 GB written to scratch. The 7.68 GB of raw input is only read.
 - **Exit and timing:** Fiji exited one second after the last fused TIFF was saved (14:45:20), so the `-batch` fix works. Two conversion tasks were held by the env-retrieval failure. Releasing them let them finish, but they delayed the stitch start from about 13:40 to 14:16.
 - **Run-to-run difference:** the fused TIFFs were 4,889,677,711 bytes, against 4,864,931,598 in job 65927549. The fused bounding box differs slightly between runs, so outputs aren't byte-identical.
+- **Superseded as the reference:** this stitch (1709 s, 25.5 GB RSS, 9.6 core-h per section) was slower than any of the 20-section baseline below. Use the baseline's figures.
 
-To undo the deactivation, copy `db.xml.gz` back from the backup (`cp ../Fiji.app.bak-2026-12-07/db.xml.gz Fiji.app/`), then check that `list-update-sites | grep -v DISABLED` shows ImageJ, Fiji, Java-8 and BigStitcher again.
+**WP2 node self-test (2026-12-08):** generated from `profiling/timing_selftest.ijm`, it recorded 2 stage rows and every run-info field: ImageJ 2.18.0/1.54p; Java 21.0.2 (Eclipse Adoptium, from `module load Java/21`, not Fiji's bundled Zulu 21.0.13.1); `max_heap_bytes` 6442450944, i.e. 75% of the 8 GB `srun` limit, so the heap follows the cgroup limit; `ij_threads` 4. Inside a SLURM allocation (here an interactive session), `slurm_job_id` and the file name take that job's ID. WP2 is now confirmed in real stitches too (the baseline below).
 
-**20-section baseline run (acceptance criterion 2, started 2026-12-08):**
-- **Sections:** brain `delaune_220501_hml_old_young_female_male`, 20 sections spread evenly: `-n` indices 8, 21, …, 255, every 13th of the sorted subdirectories.
-- **Batches:** batch 1 is `-n 8,21,34,47,60`; the other 15 follow once batch 1's stage rows check out.
-- **Settings:** `-x`, `-p ./prof_brain`, `-c ./conv -s ./stitched` on `/nemo/stp`. `/tmp` and `$TMPDIR` are node-local (`/dev/mapper/system-tmp`), so they can't hold `-c` or `-s`: conversion and stitch run on different nodes.
-- **Outputs:** converted and stitched outputs are temporary, deleted after the run. Only `prof_brain` is kept.
-- **Batch 1 results (stitch jobs 65971645, 65971731, 65971826, 65971915, 65971925):** 3 of 5 sections fused (0020, 0033, 0059).
-  - **The two failures:**
-    - BigStitcher's global optimisation failed in 0007 (final avg error 920 px) and 0046 (491 px).
-    - The fused bounding box blew up to 58213 × 44055 × 7 and 35575 × 70065 × 6, against about 18300 × 20100–21900 × 6 normally.
-    - Fusion then threw `RuntimeException: Number of elements in ArrayImg too big … > 2147483647` within 1–8 s.
-    - Fiji still exited 0, so `steps.csv` shows exit 0 with no error (WP3).
-    - This is the pipeline's real behaviour on this data with upstream parameters, not a profiling problem. The sections are kept as failures in the data.
-    - `-x` correctly kept their converted tiles (no fused output).
-  - **Stage timings (WP2) on the good sections:** `define_resave` ~530–560 s, `pairwise_shifts` ~27–29 s, `filter` <1 s, `optimize` ~245–266 s, `fusion` ~221–224 s. The failed sections spent 290–400 s in `optimize`.
+**20-section baseline run (acceptance criterion 2, 2026-12-08, complete):**
+- **Sections:** brain `delaune_220501_hml_old_young_female_male`, 20 sections spread evenly: `-n` indices 8, 21, …, 255, every 13th of the sorted subdirectories. `-n` counts from 1 and section names from 0000, so `-n 8` is section 0007.
+- **Batches:** batch 1 was `-n 8,21,34,47,60` (sections 0007–0059, run alone); the other 15 (0072–0254) were submitted together about 50 min later and overlapped.
+- **Settings:** `-x`, `-p ./prof_brain`, `-c ./conv -s ./stitched` on `/nemo/stp`, repo commit `dc33116`. `/tmp` and `$TMPDIR` are node-local (`/dev/mapper/system-tmp`), so they can't hold `-c` or `-s`: conversion and stitch run on different nodes.
+- **Outputs:** converted and stitched outputs are temporary, to be deleted. Only `prof_brain` is kept. **Before deleting `stitched/`, copy the 20 `*_dataset.xml` files (about 1.4 MB each) into `prof_brain`:** they hold the pairwise links and final tile transforms that the alignment analysis below came from. They were still in `stitched/` on 2026-12-09.
+- **Rows:** 10,520 (20 × 525 conversions + 20 stitches), all exit 0, none timed out, none incomplete; 100 stage rows; identical run info in all 20 stitches (ImageJ 2.18.0/1.54p, Java 21.0.2, `ij_threads` 6, `max_heap_bytes` 96 GiB, i.e. 75% of the 128 GB request).
+- **Stitch jobs:** 65971645, 65971731, 65971826, 65971915, 65971925, 65977062, 65977148, 65977238, 65977241, 65977323, 65977405, 65977566, 65977569, 65977729, 65977733, 65977896, 65977990, 65978622, 65978631, 65978634 (sections in order). Logs are `slurm-<jobid>.out` in the HPC repo copy.
+
+**Outcomes. Only 13 of 20 stitched cleanly, although every row says exit 0** (from the final `Avg Error` and fused size in each stitch log):
+
+| Outcome | Sections | Log |
+|---|---|---|
+| Good (13) | 0020, 0033, 0059, 0072, 0085, 0111, 0150, 0189, 0202, 0215, 0228, 0241, 0254 | avg error ≤ 0.05 px; fused about 17,600–18,800 × 20,100–21,900 × 6 |
+| Fusion crashed (5) | 0007, 0046, 0124, 0137, 0176 | avg error 264–920 px; bounding box up to 168,816 × 145,309 × 7; `RuntimeException: Number of elements in ArrayImg too big … > 2147483647` within 1–14 s of fusion starting |
+| Wrong output, no error (2) | 0098, 0163 | avg error 185 and 187 px; bounding box 26,929 × 67,301 and 86,432 × 22,224, under the 2³¹ limit, so fusion "succeeded": about 50 GB of fused TIFFs each, 54 and 73 GB peak RSS |
+
+- The failures are BigStitcher's global optimisation failing with upstream's parameters, not a profiling problem. They stay in the data as failures.
+- `-x` kept the converted tiles of the 5 crashed sections (no fused output), but not of 0098/0163, which did produce fused output.
+- Nothing in `steps.csv` distinguishes any of the three classes: hence WP3 (see "Still open").
+
+**Costs (13 good sections; `prof_brain/steps.csv`, `stages.csv`):**
+- **Per section:** median 17.6 core-h allocated (mean 15.9), 1.45 core-h used. Conversion is about 90% of the allocation.
+- **Conversion:** per task, median 50 s wall, 5.8 s CPU (about 6% of the 2 CPUs), 247 MB peak RSS, 148 MB `io_rchar`, 6.8 MB output. Median wall was 35 s in batch 1 and 56 s in the overlapping batch 2+, with CPU unchanged: the extra time is waiting on shared storage. 61 nodes in total.
+- **Stitch:** median about 1,100 s wall, about 2,100 s CPU (about 32% of 6 CPUs), 21–24 GB peak RSS, about 122 GB `io_rchar` (34× the 3.6 GB input).
+- **Stages:** `define_resave` 526–560 s in batch 1, 534–699 s in the overlapping batch 2+; `pairwise_shifts` 24–40 s; `filter` < 1 s; `optimize` 245–421 s; `fusion` 221–255 s. Failed sections: `optimize` 264–481 s; `fusion` < 15 s (crashed) or 373–379 s (oversized).
+- **Time outside the five stages:** 8–51 s per stitch (JVM start-up, Fiji init). So `wall_s` ≈ stage sum, and the prof3 stitch was simply slower, not carrying hidden overhead.
+- **Disk per section:** 3.6 GB converted + about 13.5 GB stitched (`.h5` 4.3 GB + 2 fused channels); 7.68 GB raw input is only read. The oversized sections wrote about 50 GB.
+- **Whole brain (262 sections), scaled from the good sections:** about 4,150 core-h allocated, about 380 used.
+
+**Alignment analysis (2026-12-09, from the 20 dataset XMLs):** the stitching is poor in *all* sections, including the 13 "good" ones.
+- **Geometry:** tiles are 854 × 854 px on a 793.15 px grid (21 × 25), so neighbours overlap by only about 61 px (7%), about 30 px after the pairwise step's 2× downsampling. The voxel size is 1.0 µm, because `ome_convert.sh` doesn't pass `--pixel-size-xy` and the default is 1.0. `output-test` has the same tile size, grid and voxel size.
+- **The pairwise links are mostly junk:**
+  - About 525 links per section survive `min_r=0.2`, and 65% of them are diagonal neighbours sharing only a 61 × 61 px corner.
+  - For direct neighbours, the shift *along* the overlap strip has a median of 330–470 px; fewer than 3% are under 30 px. The shift across the strip piles up at 30–53 px, the edge of the strip.
+  - Correlation (median r about 0.6) is no higher for small shifts than for large ones, so the r filter can't separate good links from bad.
+- **Good and failed sections look the same:** link statistics are indistinguishable between them. The failures aren't sections with worse links; the optimiser just lost to them there.
+- **The "good" sections are displaced too:** after removing the global offset, the median tile ended up about 400 px from its stage position, 86–98% moved more than 100 px, and the furthest moved 1,300–2,000 px. The displacement is random, not a scale or axis error (a linear fit of final against stage position gives a scale of 0.95–1.03 with no shear), and fused images are about 10% larger than the stage grid (about 16,700 × 19,900). In `output-test` (3 tiles per section) tiles moved only 5–27 px.
+- **Cause (Dave, 2026-12-09):** this brain is mostly background. A few areas have real signal, like the crop in `input-test`, but much of each 21 × 25 grid is empty, and phase correlation in a 30 px strip of empty background finds noise. So the problem is how the parameters handle background tiles, and any whole-brain BrainSaw run would probably behave the same.
+- **The shift limit already exists but is off:** in `Run_BigStitcher.ijm`'s `Filter pairwise shifts` call, `max_shift_in_x/y/z=0 max_displacement=0` are passed, but only `filter_by_link_quality` is enabled. The limits apply only with their checkbox keys, probably `filter_by_shift_in_each_dimension` / `filter_by_total_shift_magnitude` (confirm the exact names with Fiji's macro recorder).
+- **Proposed parameter changes (not made; untested):**
+  - Enable the per-dimension shift limit at about 30 px in x and y (half the overlap), keeping r ≥ 0.2. On this data that removes almost every link, and the two-round optimisation places unconnected tiles by stage metadata, which is probably better than the current result.
+  - Check the real BrainSaw pixel size against the acquisition settings. If it isn't 1.0 µm, stage µm map to the wrong pixel offsets and the real overlap isn't 61 px.
+  - Possibly exclude corner pairs (`minimal_overlap` is 0) and compute pairwise shifts at full resolution.
+  - These are upstream changes, like the `tilePositions` fix: with profiling off the pipeline would no longer match today's upstream.
+
+**What the baseline is good for:**
+- Keep it as the baseline for **upstream as it stands**; don't swap in a cleaner dataset, which would hide a problem real whole-brain runs have.
+- **Reliable regardless of alignment:** conversion (independent of image content), `define_resave` and `pairwise_shifts` (scale with tile count and size), and per-section disk for converted output and the `.h5`.
+- **Dependent on alignment, report with that caveat:** `optimize` time (depends on how many bad links are dropped), fusion time, RAM and output size (scale with the bounding box, which is about 10% too large even in good sections), and the 35% failure rate, which is itself a real cost (reruns).
+- Once parameters are fixed, rerun a few sections of **this same brain** (a good, a crashed and an oversized one) for representative `optimize`/fusion figures and a before/after comparison on identical data. A dataset known to stitch well is useful as a control, not as a replacement.
 
 **Still open:**
-- The Fiji install is fixed (see "Working install" above). The old `Fiji.app` and `Fiji.app.bak-2026-12-07` are no longer needed for profiling.
-- Rerun the stitch on the new install, after deleting the partial `.h5`:
-  ```
-  bash ./submit_all_jobs.sh -i <rawData> -c ./conv -s ./stitched -j <new Fiji>/fiji-java21.sh -n 2 -p ./prof -l <label>
-  ```
-  `<new Fiji>/fiji-java21.sh` is a symlink to `profiling/fiji_java21.sh`.
-- WP2 stage timing is confirmed in real stitches (batch 1, 2026-12-08). Before that, the node self-test passed (2026-12-08), recording:
-  - 2 stage rows;
-  - all run-info fields: ImageJ 2.18.0/1.54p, Java 21.0.2 (Eclipse Adoptium, from `module load Java/21`, not Fiji's bundled Zulu 21.0.13.1), and `max_heap_bytes` 6442450944, i.e. 75% of the 8 GB `srun` limit, so the heap follows the cgroup limit;
-  - `ij_threads` 4.
-
-  Inside a SLURM allocation (here an interactive session), `slurm_job_id` and the file name take that job's ID.
+- **WP3: detect bad stitches.** Fiji exits 0 regardless, so add to `collect_steps.py` (or a new script) a per-section outcome: fused TIFFs present and of expected size, and ideally the final `Avg Error` and fused dimensions from the stitch log or the dataset XML. Needed before any further runs are summarised.
+- **Alignment:** confirm the real pixel size, then try the shift limit (above) on one good, one crashed and one oversized section. Look at a "good" fused image (e.g. 0020) at the tile seams to confirm by eye that it's misaligned.
+- Whether the one header-less `tilePositions.csv` in the brain is the smoke-test section Dave edited (Dave to check).
 - "Missing plane" warnings (about 10,500 in the 2026-12-06 log, 29,450 in job 65927549), where Bio-Formats falls back to `TiffReader` for the plane count. The 1050 setups turned out to be 525 tiles × 2 channels.
   - **Likely cause (upstream, found 2026-12-08):** each conversion logs `UserWarning: Unrecognized fields for type ...TiffData: {'the_z','the_t','the_c'}` and `...Pixels: {'tiff_data'}`. So `ome_types` silently drops all the TiffData that `build_ome_metadata` builds, and the converted tiles carry no plane-to-IFD mapping.
   - The `ome_types` field names are probably `tiff_data_blocks` and `first_z`/`first_c`/`first_t` (not yet checked against the installed version).
