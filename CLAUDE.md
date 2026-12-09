@@ -373,7 +373,7 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
   - `--array` is given a comma list of every index: about 5,800 characters for 1,200 tiles, against about 2,500 for `delaune`'s 525, which worked.
   - `sbatch` presumably refused it. The error message was on Dave's terminal and hasn't been confirmed.
   - With `conv_job_id` empty, the script treats the section as "nothing to convert" and submits the stitch **with no dependency**. Both stitches ran immediately, logged `Invalide input path …/conv_jk/JKAW216-0120`, and exited 0. WP3 marked them `no_output` (`no dataset XML`).
-  - Confirmed: `sbatch --test-only --array=$(seq -s, 0 1217)` gives `allocation failure: Pathname of a file, directory or other parameter too long`. Fixed by parent-repo change 5 (array ranges and the submission guard). To finish this run, rerun 0120 and 0150 with it.
+  - Confirmed: `sbatch --test-only --array=$(seq -s, 0 1217)` gives `allocation failure: Pathname of a file, directory or other parameter too long`. Fixed by parent-repo change 5 (array ranges and the submission guard), and 0120/0150 were rerun with it (see below).
 - **0260 (266 tiles) worked end to end:**
   - positions step and `-t` (3 CSVs in `positions_jk/`, raw data untouched);
   - ScanImage fix (log: `re-read as T=1, C=1, Z=8 (framesPerSlice=2 averaged by 2); bioio read (2, 1, 4)`, stage Z 2080);
@@ -385,6 +385,30 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
   - **Stages:** resave 43 s, shifts 5.5 s, filter 0.1 s, optimize 56 s, fusion 14 s.
   - **Outcome:** fused 4072 × 5218 × 17, `bbox_ratio` 1.093, final avg error 26.9 px (against about 20 px of overlap). Compare with StitchIt's reference stitch before calling it good.
 - **Conversion is 99% of the allocation.** A JKAW216 tile takes 141 s of wall time against `delaune`'s 23–50 s, although it is a tenth of the size and needs about 5 s of CPU. So the time goes on something other than conversion: pixi start-up, the shared filesystem with 266 tasks starting at once, or the first run of the re-solved environment. WP6 separates these. A first check: `srun -p ncpu --time=5 bash -c 'time pixi run --frozen python -c pass'`.
+
+**0120 and 0150 rerun with parent-repo change 5 (2026-12-09, stitch jobs 66201753 and 66201827, same `prof_jk`, 1.0 µm default):** conversion arrays were submitted as ranges with `afterok` stitches. All 3 sections are now `ok` (0120/0150's earlier `no_output` rows remain as a record). Totals: 2,856 rows, 2,848 conversions ok.
+
+| Section | Tiles | Raw GB | Conv. median wall / CPU per tile | Conv. core-h | Stitch wall | Stitch CPU | Stitch core-h | Peak RSS | `io_rchar` | Out GB | Avg error | Fused (x × y × z) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0260 | 266 | 0.37 | 141 s / 4.8 s | 20.5 | 144 s | 265 s | 0.24 | 2.7 GB | 27 GB | 0.97 | 27 px | 4072 × 5218 × 17 |
+| 0150 | 1,218 | 1.68 | 48 s / 5.6 s | 31.9 | 1,640 s | 5,766 s | 2.73 | 10.6 GB | 136 GB | 6.06 | 43 px | 8117 × 11414 × 26 |
+| 0120 | 1,364 | 1.89 | 60 s / 6.2 s | 48.1 | 3,127 s | 11,329 s | 5.21 | 10.0 GB | 149 GB | 5.97 | 61 px | 8843 × 11824 × 22 |
+
+- **Stages (s), 0260 / 0150 / 0120:**
+  - `define_resave`: 43 / 278 / 335
+  - `pairwise_shifts`: 6 / 21 / 27
+  - `filter`: < 1
+  - `optimize`: **56 / 1,268 / 2,657**
+  - `fusion`: 14 / 61 / 66
+- **Conversion is 90–99% of the allocation, and it is overhead.** Each tile allocates 2 CPUs for 48–60 s (141 s for 0260, the first run on the re-solved environment; unexplained) and uses about 6 s of CPU.
+  - Per TB raw: 0120 cost 53.3 core-h for 1.89 GB, about **28,000 core-h/TB**, against `delaune`'s about 2,100 core-h/TB (15.9 per 7.68 GB). The tiles are 10× smaller, but each still pays the per-task start-up.
+  - **WP6 (tiles per task) is the priority.**
+- **`optimize` grows much faster than tile count** (56 s → 21 min → 44 min for 266 → 1,218 → 1,364 tiles). "Iterative dropping of bad links" reruns the global optimisation for every link it drops, so this depends on alignment quality as well as size. It's relevant to WP5.
+- **The stitch uses more of its CPUs than `delaune`'s:** 0120 averaged 3.6 of 6 cores (`delaune` about 1.8). Relevant to WP4.
+- **Alignment is doubtful:**
+  - final avg errors of 27–61 px against about 20 px of overlap;
+  - fused depth **17–26 planes from 8-plane stacks**, so tiles were displaced in z by up to about 18 planes (phase correlation in z on 8 planes at 2× downsampling).
+  - `bbox_ratio` (x/y only) is 1.06–1.09 and so doesn't catch it. Add a z check to `stitch_check` (fused depth ÷ planes per tile), and compare with StitchIt's reference stitch.
 
 **Decision (Dave, 2026-12-09): JKAW216 is the benchmark dataset from now on** (WP4 thread scaling, WP5 size ladder, and later runs). The `delaune` 20-section run stays as the "upstream as it stands" baseline.
 
