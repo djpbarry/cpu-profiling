@@ -107,6 +107,20 @@ An empty `exit_code` in `steps.csv` means the step is still running or was kille
   - how far back accounting goes;
   - which users ran upstream.
 
+**First harvest (2026-12-09, `prof_harvest/`, Dave's jobs only, no `--all-users`, 2026-01-01 → now):** 30-day windows were accepted (12 queries, 341,155 lines). 113,717 jobs: 51 positions, 113,569 conversion tasks (137 arrays), 97 stitches; all May–July development runs plus December's profiling runs.
+- **Most history can't be tied to sections:** logs are gone for 91% of conversion tasks and 72% of stitches. 27 sections were identified: the 20 baseline ones, plus 7 upstream stitches of `delaune_260702_btl_hml_syb_gfp` (July 2026; logs in `/nemo/stp/lm/working/barryd/hpc/projects/labs/miguel-aliaga/elisa/brainsaw-tiff-converter/`, data under `/nemo/project/proj-miguel-aliaga-brainsaw/working/barryd/OMERO_Import_Test/`).
+- **Upstream stitches idle until the timeout (the `-macro` hang):**
+  - Historical stitch wall times cluster exactly at timeouts: 15 jobs at about 3,550 s (June) and all 7 July upstream stitches at 7,150 s (`timeout 119m`).
+  - Yet 6 of the 7 July ones produced fused output.
+  - Job 50363881's log shows why: start 14:05:22, BigStitcher `DONE.` at 14:47:22, then idle until the timeout at 16:04:32 (42 min of work, 77 min idle).
+  - So upstream, as run, costs a fixed ~2 h × 6 CPUs = ~12 core-h allocated per stitch whatever the data, with CPU used ÷ allocated about 0.07. This is the same hang `fiji_java21.sh` avoids with `-batch`, so **the fork's stitch figures (~1.8 core-h) exclude it**. Report it as a separate upstream cost, and propose the fix upstream (make the upstream launch exit when the macro ends).
+- **Historical stitch allocation (WP4):** 10 CPUs/256 GB early in June, then 2 CPUs/16 GB (10 OUT_OF_MEMORY at 16 GB), then 6 CPUs/128 GB from late June on: the current upstream setting, and what the baseline used. 2 jobs were cancelled before starting (0 CPUs). CPU used ÷ allocated never exceeded 0.38.
+- **Conversion failures come in whole arrays:**
+  - 40 of 137 arrays failed entirely (51,005 FAILED + 5,548 CANCELLED tasks); none failed partly. That points to systematic causes (environment, paths, inputs), not flaky tiles.
+  - Failed tasks ran a median 45 s, so they cost real allocation: 1,715 of 3,526 conversion core-h allocated (49%) went to failed arrays.
+  - This is development history, so not representative of production. It still argues for an upstream pre-flight check: convert one tile before submitting the array.
+- **Bigger sections exist:** July arrays of 3,520 tasks (20 arrays, 13 failed) suggest sections of 3,520 tiles, about 7× the 525-tile sections. These are useful for WP5's size ladder, if their raw data and logs can be found.
+
 `steps.csv` columns:
 - identity: `section`, `step` (`positions`/`convert`/`stitch`), `slurm_job_id`, `array_job_id`, `array_task_id`, `node`
 - allocation: `alloc_cpus` (`SLURM_CPUS_PER_TASK`, else `SLURM_JOB_CPUS_PER_NODE`), `affinity_cpus` (CPUs the process may actually use; compare with `alloc_cpus` to see cgroup confinement), `req_mem_gb`
@@ -316,7 +330,10 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
     EOF
     ```
   - Still to do: confirm it inside a real job. The next profiled stitch should write `outcome/`, find its log through `scontrol`, and show as FAILED in sacct only if Fiji's command exited non-zero.
-- **WP8 on the HPC:** run `python3 profiling/harvest_sacct.py prof_harvest --start 2026-01-01` (add `--all-users` if `sacct` allows it, and `--log-dir` for wherever other users' logs are), and check the summary for jobs without a log.
+- **WP8:** the first harvest is done (Dave's jobs; see "First harvest"). Still to do:
+  - Try `--all-users` (and `--log-dir` for other users' logs), to see whether anyone else runs the pipeline in production.
+  - Check what the 3,520-task July arrays were (raw data location, tiles per section).
+  - Check whether every upstream stitch ran into its timeout, or only these.
 - **Alignment:** confirm the real pixel size, then try the shift limit (above) on one good, one crashed and one oversized section. Look at a "good" fused image (e.g. 0020) at the tile seams to confirm by eye that it's misaligned.
 - Whether the one header-less `tilePositions.csv` in the brain is the smoke-test section Dave edited (Dave to check).
 - "Missing plane" warnings (about 10,500 in the 2026-12-06 log, 29,450 in job 65927549), where Bio-Formats falls back to `TiffReader` for the plane count. The 1050 setups turned out to be 525 tiles × 2 channels.
