@@ -577,6 +577,36 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   - The z spread didn't improve.
   - With one run each, and `optimize` depending on which links get dropped, this can't separate a pixel-size effect from run-to-run variation. Identical stitches varied ±6% in WP6, but that was on the smallest section.
 
+**WP7 and WP9: `profiling/summarise.py` (written 2026-12-10).** Standard library only, so it runs under the nodes' `python3` as well as pixi.
+- **Usage:** `python3 profiling/summarise.py --run DATASET=PROFILE_DIR [--run ...] [--section-sizes DATASET=CSV] --outdir DIR`, after `collect_steps.py` on each directory. `--section-sizes` takes a CSV with `section,raw_bytes` for a whole brain, such as the JKAW216 tile count; that table lives in the scratchpad, so recreate it with the same `os.scandir` loop if needed.
+- **`cpu_intensity_summary.csv`:** one row per (dataset, task family, config), with config being the conversion mode and K, or stitch threads.
+  - Columns are the plan's WP9 list, plus `raw_tb`, `cpu_efficiency`, the linear fit, `loglog_exponent`, `brain_core_h(_per_TB_raw)`, `statuses`, `source` and `notes`.
+  - The plan asks for "the same schema as gpu-benchmark phase 2's `intensity_summary.csv`", but **no such file exists in gpu-benchmark** (checked 2026-12-10). So the plan's own column list is used. Ask Dave where phase 2 lives if it matters.
+  - **What counts:** stitches with status `ok` or `z_spread`, and the conversion tasks of those sections. Other statuses are listed in `statuses`. Core-h are `wall_s` × allocated CPUs, so SLURM start-up isn't included.
+  - **`brain_core_h_per_TB_raw`:** for stitching, the power-law fit summed over the brain's real section sizes, because its cost is superlinear. For conversion, the pooled rate × the brain's bytes.
+- **`storage_by_section.csv` (WP7):**
+  - raw, converted, stitched (`.h5` + XML + fused) and fused bytes;
+  - peak scratch = converted + stitched;
+  - `storage_multiplier` = peak ÷ raw, and after cleanup = stitched ÷ raw.
+- **`scaling_fit.csv`:** a linear fit (a + b × raw bytes, as gpu-benchmark) and a power-law fit per group.
+- **`cpu_intensity.png`:** core-h/TB against threads; stitch core-h against raw GB per section, with the power-law fit; and against tiles per section. Needs matplotlib, which Dave added to `pixi.toml` on 2026-12-10 (`pixi run --frozen python profiling/summarise.py ...`); without it the figure is skipped with a warning.
+- **First run (2026-12-10; ladder + `delaune` baseline, local copies):**
+
+  | Dataset | Step | Config | Core-h/TB (pooled) | Brain-weighted | CPU used/TB | Storage ×, peak / after cleanup |
+  |---|---|---|---|---|---|---|
+  | JKAW216 | conversion | batch K = 32 | 226 (168–424) | 226 (87 core-h) | 43 | 4.5 / 3.8 |
+  | JKAW216 | stitching | 6 CPUs | 1,109 (532–1,728) | **1,211** (468 core-h) | 600 | 4.5 / 3.8 |
+  | `delaune` | conversion | upstream K = 1 | 1,810 (1,106–2,693) | | 110 | 2.2 / 1.8 |
+  | `delaune` | stitching | 6 CPUs | 254 (228–300) | | 79 | 2.2 / 1.8 |
+
+  - **Per TB, JKAW216 stitching costs 4–5× `delaune`'s, but per tile `delaune` costs more.** At 525 tiles, a `delaune` section costs about 2 core-h, about 4× a JKAW216 section of that size. Neither bytes nor tiles explain stitch cost alone. The stages split it:
+    - **`define_resave` and `fusion` follow bytes:** `delaune` resave 526–560 s at 7.7 GB, against JKAW216 0232's 95 s at 0.8 GB.
+    - **`optimize` follows tiles (links), and superlinearly:** `delaune` 245–421 s at 525 tiles, close to JKAW216 0232's 219 s at 588 tiles.
+    - JKAW216's 290² × 8 tiles are 10× smaller than `delaune`'s 854² × 10 (2 channels), so a TB holds about 10× more tiles, and `optimize` dominates.
+    - **For the demand model:** a per-TB rate carries over only between datasets with similar tile size and section size. A two-term model would generalise: bytes × a resave/fusion rate, plus a function of tile count for `optimize`. It can be fitted from `stages.csv` across both datasets.
+  - **JKAW216's storage multiplier is inflated by `z_spread`:** its fused stacks have 28–30 planes from 8-plane tiles, uncompressed 16-bit. For 0120, the fused output is 5.9 GB against 1.9 GB raw. With correct z placement the fused output would be about a third of that. `delaune` (`depth_ratio` 1.2) gives the cleaner figure of 2.2×.
+  - The `delaune` sections are all the same size (525 tiles), so they give no fit.
+
 **WP4: stitch threads and memory (written 2026-12-10, not yet run on the HPC).** Inert without the new options.
 - **`submit_all_jobs.sh -u N`:** the stitch gets `--cpus-per-task=N` and `STITCH_THREADS=N` in its `--export` list.
   - `profiling/fiji_java21.sh` turns `STITCH_THREADS` into `-XX:ActiveProcessorCount=N`. Java then reports N processors, so every thread pool sized from `availableProcessors()` uses N: BigStitcher's, ImageJ's default thread count, the common ForkJoinPool and the GC.
@@ -647,7 +677,7 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   The sweep's stitch job IDs: k1 66247207, loop_8 66247310, loop_32 66247313, loop_128 66247316, batch_8 66247319, batch_32 66247419, batch_128 66247422 (`--output wp6/st_<run>/JKAW216-0260-fused`). `-x` deletes the converted tiles, not the stitched output, so a backfill works after cleanup.
 - **⚠ Port the six parent-repo changes** (header skip, `fix_scanimage_averaging`, `-t`, `-r`, array ranges and submission guard, batch conversion) to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing). See the list at the top of "Profiling fork". None has been ported yet.
 - **Pixel size on JKAW216:** `prof_jk` used the 1.0 µm default (submitted before `-r` existed). The WP5 ladder reruns 0120, 0150 and 0260 with `-r 0.98`, which gives the comparison: cost (expected: no change) and alignment (expected: some change).
-- **`-n` on JKAW216: `-n N` is section N−1** (`-n 121,151,261` gave 0120, 0150, 0260). Sections are numbered 0001–0305, so the offset isn't from numbering. It's because `submit_all_jobs.sh` lists directories with `find | sort`, which sorts by locale, ignoring case, so `rawData/averageDir` comes first (`-n 1`). `stitchitPreProcessingFiles` sorts last. Without `-n`, both would be treated as sections.
+- **`-n` on JKAW216: `-n N` is section N−1** (`-n 121,151,261` gave 0120, 0150, 0260). Sections are numbered 0001–0305, so the offset isn't from numbering. It's because `submit_all_jobs.sh` lists directories with `find | sort`, which sorts by locale, ignoring case, so `rawData/averageDir` comes first (`-n 1`). `stitchitPreProcessingFiles` sorts last. Neither has `.tif` tiles, so `submit_all_jobs.sh` skips both ("no .tif tiles found"), but they still take up `-n` indices.
 - **Check that the ScanImage fix leaves `delaune` untouched,** on the HPC from the repo root (should print `True`):
   ```
   pixi run --frozen python -c "from pathlib import Path; import numpy as np; from bioio import BioImage; from convert_brainsaw_tiffs import fix_scanimage_averaging as f; p = Path('/nemo/project/proj-miguel-aliaga-brainsaw/data/delaune_220501_hml_old_young_female_male/rawData/delaune_220501_hml_old_young_female_male-0007/delaune_220501_hml_old_young_female_male-0007_00001.tif'); d = np.asarray(BioImage(p).data); print(d.shape, f(p, d) is d)"
