@@ -129,7 +129,12 @@ def build_ome_metadata(data: np.ndarray, stage_x: float, stage_y: float, stage_z
                 ))
                 ifd += 1
 
+    # Fixed IDs (fork, WP6): ome_types numbers auto-generated IDs with a counter that
+    # lasts for the whole process, so with several tiles per process (--tile) the
+    # second tile would get Image:1/Pixels:1 (beside Channel:0:*). With one tile per
+    # process, as upstream, these are the IDs it generates anyway.
     pixels = Pixels(
+        id="Pixels:0",
         dimension_order="XYZCT",
         type=PixelType.UINT16,
         size_x=x, size_y=y, size_z=z, size_c=c, size_t=t,
@@ -144,7 +149,7 @@ def build_ome_metadata(data: np.ndarray, stage_x: float, stage_y: float, stage_z
         tiff_data=tiff_data,
     )
 
-    return OME(images=[Image(pixels=pixels)])
+    return OME(images=[Image(id="Image:0", pixels=pixels)])
 
 
 def convert_image(data: np.ndarray, output_path: Path, stage_x: float, stage_y: float,

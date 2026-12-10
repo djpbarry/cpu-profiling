@@ -53,7 +53,7 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
 
 All five keep upstream's behaviour when not triggered: no header, no averaging, no `-t`, no `-r`, and the same set of array tasks, now written as ranges.
 
-**Upstream files touched by profiling hooks (all inert without `PROFILE_DIR`):**
+**Upstream files touched by profiling hooks (all inert without `PROFILE_DIR`, except WP6, which is inert without `-k`):**
 - `submit_all_jobs.sh`: `-p` flag; `$profile_export` appended to the three `--export` lists (empty string without `-p`).
 - `prepare_positions.sh`, `ome_convert.sh`, `run_bigstitcher.sh`: a `profile=()` array, set to a `profiling/wrap.py ... --` prefix only when `PROFILE_DIR` is set, placed in front of the step's command (`"${profile[@]}" <command>`). In `run_bigstitcher.sh` the prefix wraps the whole `timeout 119m fiji ...`, and the job still ends with `exit 0`.
 - `run_bigstitcher.sh` (WP2): `macro=./Run_BigStitcher.ijm`. Only when `PROFILE_DIR` is set, it's replaced with the path that `profiling/stitch_setup.py` prints, if that script succeeds. Fiji is called with `-macro "$macro"`, so without profiling the command is exactly upstream's.
@@ -122,7 +122,7 @@ An empty `exit_code` in `steps.csv` means the step is still running or was kille
   - stitch: `no_output` (no fused TIFF), `oversized` (`bbox_ratio` > `OVERSIZED_RATIO` = 1.5), `ok`, or `unchecked` (no outcome file, or size couldn't be judged; never counted as `ok`);
   - positions/convert: `no_output` if `output_bytes` is 0, else `ok`.
   - Thresholds live in `collect_steps.py`, so they can be changed and re-applied without rerunning anything.
-- **Tested** locally by backfilling the 20 baseline stitches (reading `stitched/` and the logs over the Z: mount, into a local copy of `prof_brain`), then for real on the HPC: 13 `ok`, 5 `no_output`, 2 `oversized`, matching the log analysis exactly. Good stitches have `bbox_ratio` 1.05–1.13; 0098 and 0163 have 3.38 and 5.17. Also tested: status rules for every case, TIFF reading (little/big-endian, BigTIFF, ImageJ), and a stitch with no output dir. **Not yet run inside a SLURM job.**
+- **Tested** locally by backfilling the 20 baseline stitches (reading `stitched/` and the logs over the Z: mount, into a local copy of `prof_brain`), then for real on the HPC: 13 `ok`, 5 `no_output`, 2 `oversized`, matching the log analysis exactly. Good stitches have `bbox_ratio` 1.05–1.13; 0098 and 0163 have 3.38 and 5.17. Also tested: status rules for every case, TIFF reading (little/big-endian, BigTIFF, ImageJ), and a stitch with no output dir. Confirmed inside SLURM jobs in the first JKAW216 run (2026-12-09).
 - **Self-test on a node:** generate from `profiling/timing_selftest.ijm` (two `run("Collect Garbage")` calls), run the result through the Fiji launcher, and check `stages/` and `runinfo/`.
 
 **Historical harvest (`profiling/harvest_sacct.py`, WP8 and WP4's historical `AllocCPUS`, written 2026-12-09):**
@@ -385,7 +385,7 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
   - ome_types 0.7.0 still only warns about and drops the TiffData fields.
 - **0260's costs:**
   - **Conversion** (266 tasks, 48 nodes): median wall **141 s** (113–164), median CPU about 4.8 s (about 2% of 2 CPUs), 165 MB RSS, 51 MB `io_rchar`; 1.38 MB in, about 0.87 MB out per tile; **20.5 core-h allocated, 0.39 used**.
-  - **Stitch:** 144 s wall, 265 s CPU, 2.8 GB RSS, 27 GB `io_rchar` (128× the 214 MB input), 0.97 GB out, 0.24 core-h allocated.
+  - **Stitch:** 144 s wall, 265 s CPU, 2.7 GB RSS, 27 GB `io_rchar` (128× the 214 MB input), 0.97 GB out, 0.24 core-h allocated.
   - **Stages:** resave 43 s, shifts 5.5 s, filter 0.1 s, optimize 56 s, fusion 14 s.
   - **Outcome:** fused 4072 × 5218 × 17, `bbox_ratio` 1.093, final avg error 26.9 px (against about 20 px of overlap). Compare with StitchIt's reference stitch before calling it good.
 - **Conversion is 99% of the allocation.** A JKAW216 tile takes 141 s of wall time against `delaune`'s 23–50 s, although it is a tenth of the size and needs about 5 s of CPU. So the time goes on something other than conversion: pixi start-up, the shared filesystem with 266 tasks starting at once, or the first run of the re-solved environment. WP6 separates these. A first check: `srun -p ncpu --time=5 bash -c 'time pixi run --frozen python -c pass'`.
@@ -434,26 +434,16 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
   - batch mode gives one `pixi` call with `--tile` pairs; loop mode gives K calls;
   - a failing tile gives exit 1 after every tile has been attempted, and a task past the last tile fails;
   - bad options are refused.
-- **Not tested:** the Python `--tile` path itself. The local pixi environment couldn't be updated to the re-solved lock (certificate error). Check on the HPC that batch output equals single-tile output (command in "Still open").
+- **The `--tile` path, tested locally (2026-12-10)** on JKAW216-0150 tiles 1–3 (raw tiles read over Y:):
+  - **Found and fixed a bug.** Batch tiles 2 and 3 had the same pixels as single-tile runs but different metadata: `Image:1`/`Pixels:1` and `Image:2`/`Pixels:2`, beside the hard-coded `Channel:0:*`. `ome_types` numbers auto-generated IDs with a counter that lasts for the whole process.
+  - `build_ome_metadata` now sets `id="Image:0"` and `id="Pixels:0"`. A single-tile run already generated exactly these IDs, so upstream-mode output doesn't change: tile 1's file is byte-identical to before the fix.
+  - After the fix, batch and single-tile output have identical pixels and identical OME-XML for all three tiles.
 
 **Decision (Dave, 2026-12-09): JKAW216 is the benchmark dataset from now on** (WP4 thread scaling, WP5 size ladder, and later runs). The `delaune` 20-section run stays as the "upstream as it stands" baseline.
 
 **Still open:**
-- **WP6 on the HPC.**
-  - **First, check batch output equals single-tile output** (repo root, login node):
-    ```
-    R=/nemo/project/proj-lm-kohlj/working/brainsaw_data/JKAW216/rawData/JKAW216-0150; P=positions_jk/JKAW216-0150/tilePositions.csv; W=wp6check
-    mkdir -p $W/single $W/batch
-    for t in 1 2 3; do pixi run --frozen python convert_brainsaw_tiffs.py $R/JKAW216-0150_0000$t.tif $W/single/t$t.ome.tif $P >/dev/null; done
-    pixi run --frozen python convert_brainsaw_tiffs.py $R/JKAW216-0150_00001.tif $W/batch/t1.ome.tif $P --tile $R/JKAW216-0150_00002.tif $W/batch/t2.ome.tif --tile $R/JKAW216-0150_00003.tif $W/batch/t3.ome.tif | grep '^==='
-    pixi run --frozen python -c "
-    import numpy as np; from bioio import BioImage
-    for t in (1,2,3):
-        a,b=BioImage(f'$W/single/t{t}.ome.tif'),BioImage(f'$W/batch/t{t}.ome.tif')
-        print(t, np.array_equal(a.data,b.data), a.metadata.to_xml()==b.metadata.to_xml())"
-    ```
-    Each line should end `True True`.
-  - **Then the sweep on 0260 (266 tiles):** K = 8, 32, 128 in both modes, plus a fresh K = 1 control, all submitted together so they share conditions. Each has its own `-c`/`-s`/`-p`, because resume skips converted tiles and fused sections.
+- **WP6 on the HPC** (the batch-equals-single check was done locally; see WP6 above).
+  - **The sweep on 0260 (266 tiles):** K = 8, 32, 128 in both modes, plus a fresh K = 1 control, all submitted together so they share conditions. Each has its own `-c`/`-s`/`-p`, because resume skips converted tiles and fused sections.
     ```
     J=/nemo/stp/lm/working/barryd/hpc/fiji-latest-20261123/Fiji/fiji-java21.sh
     I=/nemo/project/proj-lm-kohlj/working/brainsaw_data/JKAW216/rawData
@@ -464,15 +454,10 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
     done; done
     ```
     That's 7 sections' worth of stitches (each about 0.24 core-h) as a side effect.
+    - No `-r`, deliberately: this keeps the sweep comparable with `prof_jk`'s 0260 (1.0 µm), and pixel size shouldn't affect conversion cost.
+    - K = 128 gives only 3 tasks (128 + 128 + 10 tiles), so its fit rests on 2 full tasks. That's enough to estimate the per-tile slope b, but not its spread.
 - **⚠ Port the five parent-repo changes** (header skip, `fix_scanimage_averaging`, `-t`, `-r`, array ranges and submission guard) to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing). See the list at the top of "Profiling fork". None has been ported yet.
-- **First JKAW216 run (done 2026-12-09; results in "First JKAW216 run" below):** three sections of different sizes. **`-n 121,151,261` selected sections 0120, 0150 and 0260:** JKAW216 sections are numbered from 0000, so `-n N` is section N−1, as for `delaune`. The command, run after `git pull` and `pixi install` on a login node:
-  ```
-  bash ./submit_all_jobs.sh -i /nemo/project/proj-lm-kohlj/working/brainsaw_data/JKAW216/rawData \
-    -c ./conv_jk -s ./stitched_jk -t ./positions_jk \
-    -j /nemo/stp/lm/working/barryd/hpc/fiji-latest-20261123/Fiji/fiji-java21.sh \
-    -n 121,151,261 -p ./prof_jk
-  ```
-  **Submitted by Dave on 2026-12-09, before `-r` existed, so it uses the 1.0 µm default.** Later JKAW216 runs should add `-r 0.98`. Rerunning one of these sections with it would show whether pixel size changes cost (expected: no) or alignment (expected: yes).
+- **Pixel size on JKAW216:** `prof_jk` used the 1.0 µm default (submitted before `-r` existed). Rerun one of its sections with `-r 0.98` to see whether pixel size changes cost (expected: no) or alignment (expected: yes), and use `-r 0.98` for later JKAW216 benchmark runs (WP4, WP5). Note for `-n`: JKAW216 sections are numbered from 0000, so `-n N` is section N−1, as for `delaune` (`-n 121,151,261` gave 0120, 0150, 0260).
 - **Check that the ScanImage fix leaves `delaune` untouched,** on the HPC from the repo root (should print `True`):
   ```
   pixi run --frozen python -c "from pathlib import Path; import numpy as np; from bioio import BioImage; from convert_brainsaw_tiffs import fix_scanimage_averaging as f; p = Path('/nemo/project/proj-miguel-aliaga-brainsaw/data/delaune_220501_hml_old_young_female_male/rawData/delaune_220501_hml_old_young_female_male-0007/delaune_220501_hml_old_young_female_male-0007_00001.tif'); d = np.asarray(BioImage(p).data); print(d.shape, f(p, d) is d)"
@@ -507,7 +492,7 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
     0254 65978634
     EOF
     ```
-  - Still to do: confirm it inside a real job. The next profiled stitch should write `outcome/`, find its log through `scontrol`, and show as FAILED in sacct only if Fiji's command exited non-zero.
+  - **Confirmed inside real jobs (2026-12-09, `prof_jk`):** each stitch wrote `outcome/` and found its log through `scontrol`. Still unseen: a stitch whose Fiji command exits non-zero, which should show as FAILED in sacct. None has happened yet, because Fiji exits 0 even when BigStitcher fails.
 - **WP8:** the first harvest is done (Dave's jobs; see "First harvest"). Still to do:
   - Try `--all-users` (and `--log-dir` for other users' logs), to see whether anyone else runs the pipeline in production.
   - Check what the 3,520-task July arrays were (raw data location, tiles per section).
