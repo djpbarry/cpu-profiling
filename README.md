@@ -46,7 +46,12 @@ opt-in options that should also go upstream (listed in `CLAUDE.md`).
   `delaune`'s, because its tiles are 10× smaller, so a TB holds 10× more of them. Per tile,
   `delaune` costs more, because each tile carries more bytes.
 - **Upstream's stitch allocation is far bigger than it needs.** Peak memory was 2.6–24 GB against a
-  128 GB request, and BigStitcher used 1.7–3.7 of its 6 CPUs. A thread-scaling sweep is in progress.
+  128 GB request, and BigStitcher used 1.7–3.7 of its 6 CPUs. On a 1,053-tile section (left panel),
+  the cheapest allocation was the smallest, 2 CPUs: 1.14 core-h against 1.65 at upstream's 6 (31%
+  less), with turnaround going from 16 to 34 minutes. Wall time stopped improving at about 8
+  threads, and at 32 the stitch was slower and cost 9× as much. Resaving to HDF5 didn't speed up
+  at all; the global optimisation scaled to about 8 threads. Requesting 2 CPUs' worth of memory
+  for the stitch is one of the changes proposed upstream.
 - **Disk:** peak scratch is about 2.2× the raw data for `delaune` and 4.5× for JKAW216 (inflated by
   misalignment in z, below), 1.8× and 3.8× after the converted tiles are deleted.
 

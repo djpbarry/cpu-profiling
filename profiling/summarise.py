@@ -224,16 +224,30 @@ def summarise(all_sections, sizes):
     for rec in all_sections:
         for st in rec["stitches"]:
             groups[(rec["dataset"], stitch_config(st))].append((rec, st))
-    t1 = {}  # (dataset, section) -> median single-thread wall, for parallel efficiency
+    # Parallel efficiency = core-h of the smallest allocation / core-h of this one, per section
+    # (allocated CPUs, not threads: SLURM allocates at least 2 CPUs on nemo, and Java uses more
+    # than its thread count for JIT and GC).
+    base = {}  # (dataset, section) -> (alloc, median wall) of the smallest thread setting
     for (dataset, config), pairs in groups.items():
-        if config == "1 threads":
-            by = defaultdict(list)
-            for rec, st in pairs:
-                if st["status"] in COUNTED_STITCH:
-                    by[rec["section"]].append(st["wall"])
-            for section, walls in by.items():
-                t1[(dataset, section)] = statistics.median(walls)
-    for (dataset, config), pairs in sorted(groups.items()):
+        for rec, st in pairs:
+            if st["status"] in COUNTED_STITCH and st["threads"]:
+                key = (dataset, rec["section"])
+                n = num(st["threads"])
+                if key not in base or n < base[key][0]:
+                    base[key] = (n, [])
+    for (dataset, config), pairs in groups.items():
+        for rec, st in pairs:
+            key = (dataset, rec["section"])
+            if st["status"] in COUNTED_STITCH and key in base and num(st["threads"]) == base[key][0]:
+                base[key][1].append(st["wall"] * st["alloc"])
+    base = {k: statistics.median(v[1]) for k, v in base.items() if v[1]}
+
+    def order(item):
+        (dataset, config), _pairs = item
+        threads = num(config.split()[0])
+        return (dataset, math.isnan(threads), threads)
+
+    for (dataset, config), pairs in sorted(groups.items(), key=order):
         counted = [(rec, st) for rec, st in pairs if st["status"] in COUNTED_STITCH and rec["raw"]]
         per = [dict(raw=rec["raw"], core_h=st["wall"] * st["alloc"] / 3600, cpu_h=st["cpu"] / 3600,
                     rss=st["rss_gb"], alloc=st["alloc"], makespan_h=st["wall"] / 3600,
@@ -241,8 +255,8 @@ def summarise(all_sections, sizes):
                     threads=num(st["threads"]) if st["threads"] else st["alloc"])
                for rec, st in counted]
         statuses = [st["status"] for _rec, st in pairs]
-        effs = [t1[(dataset, p["section"])] / (p["threads"] * p["wall"])
-                for p in per if (dataset, p["section"]) in t1 and p["wall"] > 0]
+        effs = [base[(dataset, p["section"])] / (p["alloc"] * p["wall"])
+                for p in per if (dataset, p["section"]) in base and p["wall"] > 0]
         ij = sorted({st["ij_threads"] for _r, st in counted if st["ij_threads"]})
         notes = []
         if any(s == "z_spread" for s in statuses):
@@ -361,17 +375,29 @@ def plot(summary, all_sections, path):
     by_ds = defaultdict(list)
     for r in summary:
         if r["task_family"] == "stitching" and r["threads"]:
-            by_ds[r["dataset"]].append((num(r["threads"]), num(r["core_h_per_TB_raw"])))
+            by_ds[r["dataset"]].append((num(r["threads"]), num(r["core_h_per_TB_raw"]),
+                                        num(r["wall_h_per_section"]) * 60))
+    ax1b = ax1.twinx() if by_ds else None
     for ds, pts in by_ds.items():
         pts.sort()
-        ax1.plot([p[0] for p in pts], [p[1] for p in pts], "o-", label=ds)
+        line, = ax1.plot([p[0] for p in pts], [p[1] for p in pts], "o-", label=ds + ": core-h per TB")
+        ax1b.plot([p[0] for p in pts], [p[2] for p in pts], "s--", color=line.get_color(), alpha=0.5,
+                  label=ds + ": wall per stitch")
     ax1.set_xscale("log", base=2)
     ax1.xaxis.set_major_formatter(ScalarFormatter())
+    ax1.xaxis.get_major_formatter().set_scientific(False)
+    ax1.set_xticks([1, 2, 4, 8, 16, 32])
+    ax1.set_xticklabels(["1", "2", "4", "8", "16", "32"])
     ax1.set_xlabel("stitch threads (-u)")
     ax1.set_ylabel("core-h per TB raw (allocated)")
     ax1.set_title("Stitching cost against threads")
     if by_ds:
-        ax1.legend()
+        ax1.set_ylim(bottom=0)
+        ax1b.set_ylim(bottom=0)
+        ax1b.set_ylabel("median wall per stitch (min)")
+        handles = ax1.get_legend_handles_labels()
+        handles_b = ax1b.get_legend_handles_labels()
+        ax1.legend(handles[0] + handles_b[0], handles[1] + handles_b[1], fontsize=8, loc="upper center")
     else:
         ax1.text(0.5, 0.5, "no thread sweep in these runs", ha="center", va="center",
                  transform=ax1.transAxes, color="grey")

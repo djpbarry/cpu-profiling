@@ -35,7 +35,7 @@ Key invariant: **stage positions and tile/z indices are correlated by row positi
 
 ## Profiling fork
 
-This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing), extended per `brainsaw_profiling_fork_plan.md` to measure CPU core-hours, peak RAM and peak disk per step. **With profiling off, the pipeline must behave exactly like upstream**: every hook in an upstream file is inert unless `PROFILE_DIR` is set. New code lives in `profiling/`. The only exceptions are the six parent-repo changes listed next, which must be ported upstream so the two stay in step.
+This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing), extended per `brainsaw_profiling_fork_plan.md` to measure CPU core-hours, peak RAM and peak disk per step. **With profiling off, the pipeline must behave exactly like upstream**: every hook in an upstream file is inert unless `PROFILE_DIR` is set. New code lives in `profiling/`. The only exceptions are parent-repo changes 1–6 listed next (change 7 is a setting with no code change in the fork), which must be ported upstream so the two stay in step.
 
 **Enabling it:** `./submit_all_jobs.sh ... -p <profile_dir>`. `submit_all_jobs.sh` refuses a profiling dir inside the input base dir, creates `<profile_dir>/steps/`, and appends `PROFILE_DIR=<abs path>` to each step job's `--export` list. Afterwards, `python3 profiling/collect_steps.py <profile_dir>` merges the per-step files into `<profile_dir>/steps.csv` (safe to re-run at any time).
 
@@ -55,8 +55,16 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
    - **Before proposing it,** settle the default K and check that `delaune` gains as much (see "WP6 follow-ups" in "Still open").
    - Loop mode (`-m loop`) was only for the experiment and needn't go upstream.
    - The fixed `Image:0`/`Pixels:0` IDs in `build_ome_metadata` must go with it, or batch tiles after the first get mismatched IDs.
+7. **Stitch on 2 CPUs: request `--mem` ≤ 56 GB in `run_bigstitcher.sh`, not 128 GB** (agreed with Dave 2026-12-10). A cost fix. On nemo's `ncpu` (`MaxMemPerCPU=28000`), 128 GB forces 6 CPUs; ≤ 56 GB gives 2. Upstream sets no thread count, so Java's pools follow the allocation.
+   - WP4 on JKAW216-0177 (1,053 tiles): 1.14 core-h at 2 CPUs against 1.65 at 6 (31% less), at about twice the turnaround (34 against 16.5 min). Peak RSS was 12–16 GB at 2 CPUs. See "WP4 sweep results".
+   - The fork has no code for this: `-g`/`-u` (WP4) are profiling options. Upstream would just change `#SBATCH --mem=128G`.
+   - **Before proposing it:**
+     - choose the value: 48 GB was tested (heap 36 GB);
+     - check the largest JKAW216 section (0120, 1,364 tiles; about 70 min expected) fits the 119-min timeout at 2 CPUs;
+     - check a `delaune` section, whose stitch peaked at 21–24 GB RSS (6 CPUs) and has 4× the bytes per tile;
+     - say it depends on nemo's `MaxMemPerCPU`; on another cluster, set `--cpus-per-task=2` as well.
 
-Changes 1–5 keep upstream's behaviour when not triggered: no header, no averaging, no `-t`, no `-r`, and the same set of array tasks, now written as ranges. Change 6 is inert without `-k`; whether upstream should make it the default is part of the proposal.
+Changes 1–5 keep upstream's behaviour when not triggered: no header, no averaging, no `-t`, no `-r`, and the same set of array tasks, now written as ranges. Change 6 is inert without `-k`; whether upstream should make it the default is part of the proposal. Change 7 deliberately changes upstream's default: the stitch's output shouldn't change, only its allocation and turnaround.
 
 **Upstream files touched by profiling hooks (all inert without `PROFILE_DIR`, except WP4 and WP6, which are inert without their own options):**
 - `submit_all_jobs.sh`: `-p` flag; `$profile_export` appended to the three `--export` lists (empty string without `-p`).
@@ -500,11 +508,11 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 
 **Refocus (Dave, 2026-12-10).** Compared with gpu-benchmark, this repo had spent five days on side questions without producing its headline number. The plan from now on, in order, is to finish the deliverable:
 1. **WP5:** a size ladder of whole JKAW216 sections, giving core-h per TB raw for conversion and stitching.
-2. **WP4:** thread scaling. Add `--cpus N` (SLURM CPUs and Fiji threads), then sweep one section of about 1,000 tiles at N = 1–32 with 2 repeats, in one submission.
+2. **WP4:** thread scaling. Add `--cpus N` (SLURM CPUs and Fiji threads), then sweep one section of about 1,000 tiles at N = 1–32 with 2 repeats, in one submission. **Done 2026-12-10** (see "WP4 sweep results").
 3. **WP7:** the storage multiplier, mostly from existing `steps.csv` rows.
 4. **WP9:** `summarise.py` → `cpu_intensity_summary.csv` and one figure, porting gpu-benchmark's `fit_scaling.py`.
 
-Everything else in "Still open" below is **parked as findings**, not worked on, unless it blocks one of these: alignment and `z_spread` (a caveat on stitch results), porting the six parent-repo changes, the `delaune` batch check, the WP8 follow-ups, "missing plane", the 112 GB of stitch reads, and acceptance criterion 1 (stitch output isn't deterministic, so byte-identical output can't be shown).
+Everything else in "Still open" below is **parked as findings**, not worked on, unless it blocks one of these: alignment and `z_spread` (a caveat on stitch results), porting the seven parent-repo changes, the `delaune` batch check, the WP8 follow-ups, "missing plane", the 112 GB of stitch reads, and acceptance criterion 1 (stitch output isn't deterministic, so byte-identical output can't be shown).
 
 **WP5 ladder (run 2026-12-10; results below):** 11 whole sections from the back half of the brain, where tile count falls steadily. Tile counts were taken for all 305 sections over Y: (read-only): 260–1,364 tiles (median 1,008), 279,417 tiles and 386 GB in all. About 980 tiles at the front, a peak of 1,364 around 0120, down to 260 at the back.
 
@@ -607,7 +615,7 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   - **JKAW216's storage multiplier is inflated by `z_spread`:** its fused stacks have 28–30 planes from 8-plane tiles, uncompressed 16-bit. For 0120, the fused output is 5.9 GB against 1.9 GB raw. With correct z placement the fused output would be about a third of that. `delaune` (`depth_ratio` 1.2) gives the cleaner figure of 2.2×.
   - The `delaune` sections are all the same size (525 tiles), so they give no fit.
 
-**WP4: stitch threads and memory (written 2026-12-10, not yet run on the HPC).** Inert without the new options.
+**WP4: stitch threads and memory (written and run 2026-12-10; results below).** Inert without the new options.
 - **`submit_all_jobs.sh -u N`:** the stitch gets `--cpus-per-task=N` and `STITCH_THREADS=N` in its `--export` list.
   - `profiling/fiji_java21.sh` turns `STITCH_THREADS` into `-XX:ActiveProcessorCount=N`. Java then reports N processors, so every thread pool sized from `availableProcessors()` uses N: BigStitcher's, ImageJ's default thread count, the common ForkJoinPool and the GC.
   - This holds even if SLURM allocates more CPUs to cover the memory request. 128 GB brought 6 CPUs, so `-u 1` with the default memory probably still allocates 6.
@@ -621,7 +629,7 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   - `-u 8 -g 32G` adds `STITCH_THREADS=8`, `--cpus-per-task=8` and `--mem=32G` to the stitch only;
   - `-u 0` and `-g lots` are refused before anything is submitted;
   - `fiji_java21.sh --dry-run` adds `-XX:ActiveProcessorCount=4` only when `STITCH_THREADS=4`.
-  - **Not tested:** that BigStitcher really uses N threads. Check `ij_threads` in the run info, and that CPU used ÷ wall stays ≤ N.
+  - Confirmed on the HPC (sweep below): `ij_threads` = N, and the allocation followed N.
 - **Limit:** `run_bigstitcher.sh` hard-codes `timeout 119m`, so a single-threaded stitch must finish within 2 h. That rules out the biggest sections at N = 1.
 - **`ncpu` partition (Dave, 2026-12-10):**
   - 91 nodes of **256 CPUs and 2 TB** each;
@@ -643,6 +651,30 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
     - run info `ij_threads` = N;
     - CPU used ÷ wall ≤ N.
   - The 11 phase-2 stitches run at the same time and read the same converted tiles, so filesystem contention may add noise. The repeats show how much.
+
+**WP4 sweep results (2026-12-10, section 0177, 1,053 tiles, `-g 48G`, `wp4/prof`, analysed from a local copy):** 12 stitches, all `z_spread` (as every JKAW216 stitch), all started at 15:19 together.
+- **Phase 1's stitch (job 66250445, `-u 8`) never ran:** exit 126, `Permission denied` on `fiji-java21.sh`. `profiling/fiji_java21.sh` had always been committed as `100644`; it was only executable on the HPC through a hand `chmod`, and pulling WP4's change to it rewrote it without the bit. Fixed by committing it as `100755` (`6bf41d0`, from the HPC). Its row stays in `wp4/prof` as `failed`; both u=8 repeats were resubmitted in phase 2.
+- **Allocation was as predicted:** `alloc_cpus` = max(2, N), `ij_threads` = N, heap 36 GB for every N.
+
+| N (`-u`) | CPUs alloc | Wall (s) | CPU (s) | Cores used | Core-h | Peak RSS | `define_resave` | `optimize` | `fusion` | Parallel eff. |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 2 | 2,066 / 2,054 | 3,372 / 3,382 | 1.6 | 1.15 / 1.14 | 15–16 GB | 205 | 1,709 | 100 | 1.00 |
+| 2 | 2 | 2,213 / 2,059 | 3,758 / 3,486 | 1.7 | 1.23 / 1.14 | 12–13 GB | 204 | 1,787 | 99 | 0.97 |
+| 4 | 4 | 1,304 / 1,319 | 3,466 / 3,581 | 2.7 | 1.45 / 1.47 | 8–9 GB | 197 | 1,026 | 56 | 0.79 |
+| 6 (ladder, 128 GB) | 6 | 991 | 3,236 | 3.3 | 1.65 | 11.9 GB | 177 | 734 | 53 | 0.69 |
+| 8 | 8 | 964 / 952 | 3,568 / 3,596 | 3.7 | 2.14 / 2.11 | 9–10 GB | 194 | 688 | 46 | 0.54 |
+| 16 | 16 | 872 / 986 | 4,550 / 5,828 | 5.2–5.9 | 3.87 / 4.38 | 9–11 GB | 192 | 662 | 46 | 0.28 |
+| 32 | 32 | 1,165 / 1,177 | 13,529 / 13,915 | 11.7 | 10.35 / 10.46 | 9–10 GB | 191 | 910 | 47 | 0.11 |
+
+(Stages are the mean of the two repeats; parallel efficiency = core-h at N = 1 ÷ core-h at N, median of the repeats, from `summarise.py`.)
+- **Cheapest is the smallest allocation, 2 CPUs:** 1.14 core-h, against 1.65 at upstream's 6 CPUs (31% less) and 10.4 at 32. Turnaround roughly doubles: 34 min against 16.5.
+- **`-u 1` gains nothing over `-u 2`:** SLURM allocates 2 CPUs either way, and with `ActiveProcessorCount=1` Java still used 1.6 cores (JIT and GC threads aren't all limited by it).
+- **Wall time stops improving at about 8 threads** (16 min), and gets worse at 32, where CPU time quadruples: `optimize` takes longer (910 s against 662 at 16) while burning 11.7 cores. Probably thread contention in the optimiser.
+- **By stage:** `define_resave` doesn't scale at all (about 195 s at every N; it's I/O); `fusion` scales to about 4 threads (100 → 56 → 46 s); `optimize` is most of the time and scales to about 8.
+- **Memory:** peak RSS 8–16 GB, highest at N = 1–2. So `-g 48G` leaves plenty of room; 32 GB would probably do for this section, but the largest section (0120) peaked at 13.3 GB at 6 CPUs and hasn't been measured at 2.
+- **Noise:** repeats agree within 1–3%, except N = 2 (7%) and N = 16 (13%). `define_resave` was about 10% slower than the ladder's (195 against 177 s), probably from 12 stitches reading the same tiles at once.
+- **Whole JKAW216 brain at 2 CPUs:** scaling the brain-weighted 468 core-h by 1.14 / 1.65 gives about **320 core-h** (about 830 core-h/TB), assuming the saving holds across section sizes. That isn't measured: `optimize`'s share grows with size, and it scales better than the other stages, so the saving may be smaller on big sections. The largest section (0120) would take roughly 1955 s × 2.1 ≈ 70 min at 2 CPUs, inside the 119-min timeout.
+- **Now parent-repo change 7** (2-CPU stitch; Dave, 2026-12-10): request `--mem` ≤ 56 GB for the stitch instead of 128 GB. See the list at the top of "Profiling fork" for what to check before proposing it.
 
 **Still open:**
 - **WP6 follow-ups** (sweep done 2026-12-10; results in "WP6 sweep results" above):
@@ -675,7 +707,7 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   python3 profiling/collect_steps.py prof_jk
   ```
   The sweep's stitch job IDs: k1 66247207, loop_8 66247310, loop_32 66247313, loop_128 66247316, batch_8 66247319, batch_32 66247419, batch_128 66247422 (`--output wp6/st_<run>/JKAW216-0260-fused`). `-x` deletes the converted tiles, not the stitched output, so a backfill works after cleanup.
-- **⚠ Port the six parent-repo changes** (header skip, `fix_scanimage_averaging`, `-t`, `-r`, array ranges and submission guard, batch conversion) to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing). See the list at the top of "Profiling fork". None has been ported yet.
+- **⚠ Port the seven parent-repo changes** (header skip, `fix_scanimage_averaging`, `-t`, `-r`, array ranges and submission guard, batch conversion, 2-CPU stitch) to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing). See the list at the top of "Profiling fork". None has been ported yet.
 - **Pixel size on JKAW216:** `prof_jk` used the 1.0 µm default (submitted before `-r` existed). The WP5 ladder reruns 0120, 0150 and 0260 with `-r 0.98`, which gives the comparison: cost (expected: no change) and alignment (expected: some change).
 - **`-n` on JKAW216: `-n N` is section N−1** (`-n 121,151,261` gave 0120, 0150, 0260). Sections are numbered 0001–0305, so the offset isn't from numbering. It's because `submit_all_jobs.sh` lists directories with `find | sort`, which sorts by locale, ignoring case, so `rawData/averageDir` comes first (`-n 1`). `stitchitPreProcessingFiles` sorts last. Neither has `.tif` tiles, so `submit_all_jobs.sh` skips both ("no .tif tiles found"), but they still take up `-n` indices.
 - **Check that the ScanImage fix leaves `delaune` untouched,** on the HPC from the repo root (should print `True`):
