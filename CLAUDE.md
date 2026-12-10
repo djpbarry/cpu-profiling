@@ -506,7 +506,7 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 
 Everything else in "Still open" below is **parked as findings**, not worked on, unless it blocks one of these: alignment and `z_spread` (a caveat on stitch results), porting the six parent-repo changes, the `delaune` batch check, the WP8 follow-ups, "missing plane", the 112 GB of stitch reads, and acceptance criterion 1 (stitch output isn't deterministic, so byte-identical output can't be shown).
 
-**WP5 ladder (planned 2026-12-10, not yet submitted):** 11 whole sections from the back half of the brain, where tile count falls steadily. Tile counts were taken for all 305 sections over Y: (read-only): 260–1,364 tiles (median 1,008), 279,417 tiles and 386 GB in all. About 980 tiles at the front, a peak of 1,364 around 0120, down to 260 at the back.
+**WP5 ladder (run 2026-12-10; results below):** 11 whole sections from the back half of the brain, where tile count falls steadily. Tile counts were taken for all 305 sections over Y: (read-only): 260–1,364 tiles (median 1,008), 279,417 tiles and 386 GB in all. About 980 tiles at the front, a peak of 1,364 around 0120, down to 260 at the back.
 
 | Section | 0260 | 0270 | 0247 | 0241 | 0232 | 0223 | 0214 | 0201 | 0177 | 0150 | 0120 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -530,7 +530,52 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   ```
 - **Expected cost:** conversion about 0.24 core-h per 266 tiles (sacct, batch K = 32), about 7 core-h for the ladder's 8,139 tiles. Stitches from about 0.25 core-h (266 tiles) to about 5 core-h (1,364 tiles), about 25 core-h in all, dominated by `optimize` on the big sections. 0120's stitch took 52 min of its 2 h limit.
 - **Expected status:** probably `z_spread` for most sections, as in `prof_jk`. That's recorded as a caveat, not fixed.
-- **Submitted by Dave 2026-12-10.**
+- **Submitted by Dave 2026-12-10, all finished.**
+
+**WP5 ladder results (2026-12-10, `ladder/prof`, analysed from a local copy):** 259 conversion tasks, 8 positions jobs and 11 stitches, all exit 0. Every stitch is `z_spread` (`depth_ratio` 1.8–4.0). Core-h from `wall_s` × allocated CPUs (6 for every stitch).
+
+| Section | Tiles | Raw GB | Conv. core-h | Stitch wall | Stitch CPU | Cores used | Stitch core-h | Peak RSS | Out GB | `optimize` | Avg error |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0260 | 266 | 0.37 | 0.16 | 117 s | 201 s | 1.7 | 0.20 | 2.6 GB | 0.89 | 31 s | 3.5 px |
+| 0270 | 336 | 0.46 | 0.09 | 154 s | 295 s | 1.9 | 0.26 | 2.8 GB | 1.22 | 53 s | 2.7 px |
+| 0247 | 414 | 0.57 | 0.11 | 232 s | 544 s | 2.3 | 0.39 | 3.8 GB | 1.56 | 119 s | 35.3 px |
+| 0241 | 500 | 0.69 | 0.13 | 226 s | 508 s | 2.2 | 0.38 | 3.4 GB | 1.70 | 94 s | 3.5 px |
+| 0232 | 588 | 0.81 | 0.17 | 355 s | 985 s | 2.8 | 0.59 | 4.4 GB | 2.36 | 219 s | 52.6 px |
+| 0223 | 690 | 0.95 | 0.18 | 472 s | 1,338 s | 2.8 | 0.79 | 6.2 GB | 3.66 | 298 s | 48.7 px |
+| 0214 | 800 | 1.11 | 0.19 | 686 s | 2,128 s | 3.1 | 1.14 | 8.6 GB | 4.88 | 466 s | 0.1 px |
+| 0201 | 910 | 1.26 | 0.24 | 821 s | 2,668 s | 3.2 | 1.37 | 9.8 GB | 4.96 | 590 s | 12.4 px |
+| 0177 | 1,053 | 1.46 | 0.24 | 991 s | 3,236 s | 3.3 | 1.65 | 11.9 GB | 5.73 | 734 s | 59.2 px |
+| 0150 | 1,218 | 1.68 | 0.50 | 1,480 s | 5,453 s | 3.7 | 2.47 | 11.4 GB | 6.79 | 1,173 s | 17.6 px |
+| 0120 | 1,364 | 1.89 | 0.54 | 1,955 s | 6,954 s | 3.6 | 3.26 | 13.3 GB | 7.23 | 1,596 s | 47.6 px |
+
+- **Stitch cost grows faster than linearly with section size:**
+  - a log–log slope of **1.72** for core-h against raw bytes;
+  - by stage: `define_resave` 1.05, `pairwise_shifts` 0.91 and `fusion` 1.10 are linear; **`optimize` is 2.37**.
+  - `optimize` is 26% of the smallest section's wall time and 82% of the largest's.
+  - So no single core-h-per-TB slope describes stitching: the linear fit has R² 0.94 but a negative intercept (−0.81 core-h).
+  - A power law fits well: core-h = 2.85 × 10⁻¹⁶ × bytes^1.72, R² 0.98 on the log scale, every section within 24%.
+  - `optimize` also depends on alignment quality, since iterative link dropping reruns the optimisation. So this exponent is for this data and these parameters.
+- **Whole JKAW216 brain** (305 sections, 386 GB): the power law summed over the real section sizes (counted over Y:) gives:
+  - **stitch about 470 core-h** (488 by the linear fit; most sections are 900–1,300 tiles, where the two agree);
+  - **conversion about 87 core-h** (batch K = 32, `wall_s`; sacct would add roughly 17 s × 2 CPUs per task, about 80 core-h);
+  - **total about 1,440 core-h per TB raw at upstream's 6 CPUs**: about 1,210 stitch and 230 conversion.
+  - Upstream as it stands would need about **7,400 core-h for conversion alone** at one tile per task (sacct rate from WP6). On top of that comes the idle stitch time up to the 2 h timeout that the July harvest showed (about 12 core-h per stitch, about 3,700 core-h for 305 sections).
+- **The stitch's allocation is far bigger than it needs:**
+  - peak RSS was 2.6–13.3 GB against the 128 GB request;
+  - it used 1.7–3.7 of its 6 CPUs.
+  - This is what WP4 tests.
+- **Conversion** (batch K = 32) was 17% of the ladder's core-h (2.54 of 15.0). Its fit is poor (R² 0.81), because per-task start-up dominates and varies: 0150 and 0120 cost 0.50–0.54 core-h against 0.24 for 0177.
+- **Pixel size (0.98 vs 1.0 µm,** `ladder` vs `prof_jk`, one run each):
+
+  | Section | Wall | `optimize` | Avg error | `depth_ratio` |
+  |---|---|---|---|---|
+  | 0260 | 144 → 117 s | 56 → 31 s | 26.9 → 3.5 px | 2.13 → 1.84 |
+  | 0150 | 1,640 → 1,480 s | 1,268 → 1,173 s | 42.9 → 17.6 px | 3.25 → 3.68 |
+  | 0120 | 3,127 → 1,955 s | 2,657 → 1,596 s | 61.5 → 47.6 px | 2.75 → 3.43 |
+
+  - Avg error improved in all three, and `optimize` was faster in all three. 0120's stitch time fell by 37%.
+  - The z spread didn't improve.
+  - With one run each, and `optimize` depending on which links get dropped, this can't separate a pixel-size effect from run-to-run variation. Identical stitches varied ±6% in WP6, but that was on the smallest section.
 
 **WP4: stitch threads and memory (written 2026-12-10, not yet run on the HPC).** Inert without the new options.
 - **`submit_all_jobs.sh -u N`:** the stitch gets `--cpus-per-task=N` and `STITCH_THREADS=N` in its `--export` list.
@@ -548,6 +593,26 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   - `fiji_java21.sh --dry-run` adds `-XX:ActiveProcessorCount=4` only when `STITCH_THREADS=4`.
   - **Not tested:** that BigStitcher really uses N threads. Check `ij_threads` in the run info, and that CPU used ÷ wall stays ≤ N.
 - **Limit:** `run_bigstitcher.sh` hard-codes `timeout 119m`, so a single-threaded stitch must finish within 2 h. That rules out the biggest sections at N = 1.
+- **`ncpu` partition (Dave, 2026-12-10):**
+  - 91 nodes of **256 CPUs and 2 TB** each;
+  - `DefMemPerCPU=12000`, **`MaxMemPerCPU=28000`** (MB).
+  - That explains the allocations seen so far: SLURM adds CPUs until memory ÷ CPUs ≤ 28,000 MB, then rounds up to an even number. So 128G gave 6 CPUs (5 needed), and conversion's 4G gave 2.
+  - The even rounding is inferred, probably from whole cores with 2 hardware threads each. A SLURM "CPU" is then a hardware thread, and N = 2 is one physical core.
+  - **Consequences:** N = 1 can't be allocated (`-u 1` is billed for 2 CPUs, with Java limited to 1 thread), and getting N CPUs needs `--mem` ≤ N × 28,000 MB.
+- **Sweep plan (section 0177, 1,053 tiles):** close to the brain's median of 1,008 tiles. In the ladder, its 6-CPU stitch took 991 s wall and 3,236 s CPU, peaking at 11.9 GB.
+  - N = 1, 2, 4, 8, 16, 32, with 2 repeats each, all at **`-g 48G`**. That's under 2 × 28,000 MB, so the allocation follows N from 2 up, and the heap stays at 36 GB for every N.
+  - N = 1 should take about an hour, inside the 119-min timeout.
+  - **Convert once, stitch 12 times:**
+    - phase 1 converts into `wp4/conv`, without `-x`, plus the first stitch;
+    - phase 2, once all 1,053 tiles exist, submits the other 11. Conversion is skipped (resume) and so is positions (the CSV is in `positions_jk`).
+    - Each stitch gets its own `-s`, because a finished one would be skipped. All share `-p ./wp4/prof`; rows are told apart by job ID and `stitch_threads` in the run info.
+    - **Never `-x` here:** the first finished stitch's cleanup would delete the shared converted tiles.
+  - **Expected cost:** roughly 18 core-h per repeat, mostly N = 16 and 32, so about 36 core-h in all.
+  - **Check afterwards:**
+    - sacct `AllocCPUS` = max(2, N rounded up to even);
+    - run info `ij_threads` = N;
+    - CPU used ÷ wall ≤ N.
+  - The 11 phase-2 stitches run at the same time and read the same converted tiles, so filesystem contention may add noise. The repeats show how much.
 
 **Still open:**
 - **WP6 follow-ups** (sweep done 2026-12-10; results in "WP6 sweep results" above):
