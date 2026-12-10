@@ -35,7 +35,7 @@ Key invariant: **stage positions and tile/z indices are correlated by row positi
 
 ## Profiling fork
 
-This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing), extended per `brainsaw_profiling_fork_plan.md` to measure CPU core-hours, peak RAM and peak disk per step. **With profiling off, the pipeline must behave exactly like upstream**: every hook in an upstream file is inert unless `PROFILE_DIR` is set. New code lives in `profiling/`. The only exceptions are the five parent-repo changes listed next, which must be ported upstream so the two stay in step.
+This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing), extended per `brainsaw_profiling_fork_plan.md` to measure CPU core-hours, peak RAM and peak disk per step. **With profiling off, the pipeline must behave exactly like upstream**: every hook in an upstream file is inert unless `PROFILE_DIR` is set. New code lives in `profiling/`. The only exceptions are the six parent-repo changes listed next, which must be ported upstream so the two stay in step.
 
 **Enabling it:** `./submit_all_jobs.sh ... -p <profile_dir>`. `submit_all_jobs.sh` refuses a profiling dir inside the input base dir, creates `<profile_dir>/steps/`, and appends `PROFILE_DIR=<abs path>` to each step job's `--export` list. Afterwards, `python3 profiling/collect_steps.py <profile_dir>` merges the per-step files into `<profile_dir>/steps.csv` (safe to re-run at any time).
 
@@ -51,7 +51,12 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
 
    Tested locally with a stub `sbatch` that refuses `--array` values over 4,000 characters: a 1,218-tile section, a partly converted one and a 3-tile one all get correct ranges and `afterok` stitches, and a failed conversion submission submits no stitch. `-f` lists are passed through as given.
 
-All five keep upstream's behaviour when not triggered: no header, no averaging, no `-t`, no `-r`, and the same set of array tasks, now written as ranges.
+6. **Batch conversion: several tiles per Python process** (`submit_all_jobs.sh -k K -m batch`, `TILES_PER_TASK`/`CONVERT_MODE` in `ome_convert.sh`, `convert_brainsaw_tiffs.py --tile`; agreed with Dave 2026-12-10). A cost fix. Converting a tile takes about 0.1 s, but each conversion task spends about 28 s starting `pixi run python` and its imports. So at one tile per task, conversion is 90–99% of a section's allocation, and nearly all of that is start-up. Batch with K = 128 cut conversion from 4.08 to 0.06 core-h on 266 tiles, about 70× less, with no loss of turnaround. See "WP6 sweep results" below.
+   - **Before proposing it,** settle the default K and check that `delaune` gains as much (see "WP6 follow-ups" in "Still open").
+   - Loop mode (`-m loop`) was only for the experiment and needn't go upstream.
+   - The fixed `Image:0`/`Pixels:0` IDs in `build_ome_metadata` must go with it, or batch tiles after the first get mismatched IDs.
+
+Changes 1–5 keep upstream's behaviour when not triggered: no header, no averaging, no `-t`, no `-r`, and the same set of array tasks, now written as ranges. Change 6 is inert without `-k`; whether upstream should make it the default is part of the proposal.
 
 **Upstream files touched by profiling hooks (all inert without `PROFILE_DIR`, except WP6, which is inert without `-k`):**
 - `submit_all_jobs.sh`: `-p` flag; `$profile_export` appended to the three `--export` lists (empty string without `-p`).
@@ -417,7 +422,7 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
   - fused depth **17–26 planes from 8-plane stacks**, so tiles were displaced in z by up to about 18 planes (phase correlation in z on 8 planes at 2× downsampling).
   - `bbox_ratio` (x/y only) is 1.06–1.09 and so doesn't catch it. Now caught by `depth_ratio` / `z_spread` (2026-12-10; see WP3). Still to do: compare with StitchIt's reference stitch.
 
-**WP6: tiles per conversion task (written 2026-12-09, not yet run on the HPC).** This measures how much of conversion's 48–141 s per tile is overhead rather than conversion. It's an opt-in experiment, not a parent-repo change, unless the results justify proposing one.
+**WP6: tiles per conversion task (written 2026-12-09, swept on the HPC 2026-12-10; results below).** This measures how much of conversion's 48–141 s per tile is overhead rather than conversion. It's an opt-in experiment, not a parent-repo change, unless the results justify proposing one.
 
 - **`submit_all_jobs.sh -k K [-m batch|loop]`:**
   - Array task N converts tiles N·K … N·K+K−1, in sorted order.
@@ -442,11 +447,44 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
   - `build_ome_metadata` now sets `id="Image:0"` and `id="Pixels:0"`. A single-tile run already generated exactly these IDs, so upstream-mode output doesn't change: tile 1's file is byte-identical to before the fix.
   - After the fix, batch and single-tile output have identical pixels and identical OME-XML for all three tiles.
 
+**WP6 sweep results (2026-12-10, section 0260, 266 tiles, `wp6/prof_*`; command in "Still open"):** all 7 runs `ok`: 358 conversion tasks and 7 stitches. Analysed from copies merged locally. Figures are from `wall_s`, which leaves out job start-up; see the sacct follow-up.
+
+| Run | Tasks | Median wall per task | Wall per tile | CPU per tile | Core-h alloc / used | `io_rchar` per tile | First start to last end |
+|---|---|---|---|---|---|---|---|
+| K = 1 (control) | 266 | 30 s | 27.6 s | 4.73 s | 4.08 / 0.35 | 51 MB | 0.9 min |
+| loop, K = 8 | 34 | 53 s | 7.3 s | 3.28 s | 1.07 / 0.24 | 51 MB | 1.4 min |
+| loop, K = 32 | 9 | 122 s | 4.4 s | 3.07 s | 0.66 / 0.23 | 51 MB | 3.6 min |
+| loop, K = 128 | 3 | 640 s | 5.9 s | 3.09 s | 0.87 / 0.23 | 51 MB | 14.4 min |
+| batch, K = 8 | 34 | 29 s | 3.9 s | 0.57 s | 0.57 / 0.04 | 16 MB | 0.7 min |
+| batch, K = 32 | 9 | 32 s | 1.1 s | 0.21 s | 0.16 / 0.02 | 12.5 MB | 0.6 min |
+| batch, K = 128 | 3 | 40 s | 0.4 s | 0.12 s | **0.06** / 0.01 | 11.6 MB | 0.7 min |
+
+- **Fits of wall time per task against tiles per task** (K = 1 in both):
+  - batch: **27.7 s + 0.11 s per tile**;
+  - loop: 20.5 s + 5.3 s per tile.
+- **Converting a tile takes about 0.1 s.** Everything else is start-up:
+  - about 28 s per task for a cold `pixi run python` and the imports on a fresh node;
+  - about 5 s for each later, warm one in loop mode.
+  - Per-tile CPU falls from 4.7 s to 0.12 s, and `io_rchar` from 51 to 12 MB (the environment, read again for each process).
+- **So conversion's cost is almost all start-up, and batch mode removes it:** 0.06 core-h at K = 128 against 4.08 at K = 1, about 70× less, with no loss of turnaround. Every batch run finished within 0.7 min of starting.
+  - Loop mode saves only the SLURM side (scheduling, the `--get-user-env` rebuild). Its gain over K = 1 stops at K ≈ 32, and at K = 128 each task is serial for over 10 min.
+  - With batching, the stitch (about 0.22 core-h) becomes most of the section's cost; at K = 1 conversion was 95%.
+- **The first run's 141 s per tile was transient:** the same section and command, K = 1, took a median 30 s this time (113–164 s then). It wasn't the conversion, which is 0.1 s. It was start-up under different filesystem conditions, or the first use of the re-solved environment. Expect per-task overhead to vary between about 30 and 140 s.
+- **Whole JKAW216 brain** (about 300,000 tiles: 305 sections × about 980), scaled from these per-tile figures:
+  - conversion at K = 1: about 4,600 core-h allocated;
+  - batch with K = 128: about 70 core-h.
+  - Plus job start-up outside `wall_s`, which shrinks by the same factor as the task count.
+- **Stitches were reproducible:** 125–142 s wall and 255–266 s CPU across the 7 identical stitches, about ±6%. That's a noise floor for WP4/WP5. Their peak RSS varied more, from 1.9 to 2.7 GB.
+- **Choosing K** (for an upstream default): larger K cuts start-up further, but a failed tile fails its whole task's `afterok` and a rerun redoes the task. Batch at K = 32–128 costs 0.06–0.16 core-h per 266 tiles, against 4.08 at K = 1. Batch time per task is 28 s + 0.11 s × K, so even K = 1,000 is under 3 min.
+
 **Decision (Dave, 2026-12-09): JKAW216 is the benchmark dataset from now on** (WP4 thread scaling, WP5 size ladder, and later runs). The `delaune` 20-section run stays as the "upstream as it stands" baseline.
 
 **Still open:**
-- **WP6 on the HPC** (the batch-equals-single check was done locally; see WP6 above).
-  - **The sweep on 0260 (266 tiles):** K = 8, 32, 128 in both modes, plus a fresh K = 1 control, all submitted together so they share conditions. Each has its own `-c`/`-s`/`-p`, because resume skips converted tiles and fused sections.
+- **WP6 follow-ups** (sweep done 2026-12-10; results in "WP6 sweep results" above):
+  - **Get the true allocation from sacct.** `wall_s` leaves out job start-up (about 10 s per task in the smoke test), which matters most at K = 1. Run `python3 profiling/harvest_sacct.py prof_harvest_wp6 --start 2026-12-10` and compare each run's `core_h_alloc` (from `Elapsed`) with the `wall_s`-based figures.
+  - **Batch mode is parent-repo change 6** (Dave, 2026-12-10). Before proposing it, choose the default K; see the results for the trade-offs.
+  - Check whether `delaune` gains as much. Its per-tile CPU (5.8 s) matches JKAW216's start-up cost, so probably yes. One section with `-k 32` against the baseline would show it.
+- **The sweep that was run** (on 0260, 266 tiles): K = 8, 32, 128 in both modes, plus a fresh K = 1 control, all submitted together so they share conditions. Each has its own `-c`/`-s`/`-p`, because resume skips converted tiles and fused sections.
     ```
     J=/nemo/stp/lm/working/barryd/hpc/fiji-latest-20261123/Fiji/fiji-java21.sh
     I=/nemo/project/proj-lm-kohlj/working/brainsaw_data/JKAW216/rawData
@@ -472,8 +510,8 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
   EOF
   python3 profiling/collect_steps.py prof_jk
   ```
-  Expect `stitch: 3 z_spread, 2 no_output`. Do the same for each `wp6/prof_*` once its stitch has finished, with `--output wp6/st_<run>/JKAW216-0260-fused` and the job ID from `wp6/prof_<run>/outcome/`. `-x` deletes the converted tiles, not the stitched output, so this works after cleanup.
-- **⚠ Port the five parent-repo changes** (header skip, `fix_scanimage_averaging`, `-t`, `-r`, array ranges and submission guard) to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing). See the list at the top of "Profiling fork". None has been ported yet.
+  Expect `stitch: 3 z_spread, 2 no_output`. Do the same for each `wp6/prof_*`, with `--output wp6/st_<run>/JKAW216-0260-fused`. The sweep's stitch job IDs: k1 66247207, loop_8 66247310, loop_32 66247313, loop_128 66247316, batch_8 66247319, batch_32 66247419, batch_128 66247422. `-x` deletes the converted tiles, not the stitched output, so this works after cleanup.
+- **⚠ Port the six parent-repo changes** (header skip, `fix_scanimage_averaging`, `-t`, `-r`, array ranges and submission guard, batch conversion) to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing). See the list at the top of "Profiling fork". None has been ported yet.
 - **Pixel size on JKAW216:** `prof_jk` used the 1.0 µm default (submitted before `-r` existed). Rerun one of its sections with `-r 0.98` to see whether pixel size changes cost (expected: no) or alignment (expected: yes), and use `-r 0.98` for later JKAW216 benchmark runs (WP4, WP5). Note for `-n`: JKAW216 sections are numbered from 0000, so `-n N` is section N−1, as for `delaune` (`-n 121,151,261` gave 0120, 0150, 0260).
 - **Check that the ScanImage fix leaves `delaune` untouched,** on the HPC from the repo root (should print `True`):
   ```
