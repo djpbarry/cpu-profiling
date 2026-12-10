@@ -34,13 +34,20 @@ from stitch_check import OUTCOME_COLUMNS  # noqa: E402
 # fusion and left no TIFF, so they are no_output).
 OVERSIZED_RATIO = 1.5
 
+# The same in z: fused planes / planes per tile. Every delaune stitch was 6 planes
+# from 5-plane tiles (1.2), good or failed; the first JKAW216 stitches were 17-26
+# from 8-plane tiles (2.1-3.25), tiles moved in z by pairwise shifts on thin stacks.
+# Outcome files written before depth_ratio existed (before 2026-12-10) skip this.
+Z_SPREAD_RATIO = 1.5
+
 
 def step_status(row, outcome):
-    """One of: ok, incomplete, timeout, failed, no_output, oversized, unchecked.
+    """One of: ok, incomplete, timeout, failed, no_output, oversized, z_spread, unchecked.
 
     exit_code/timed_out come from wrap.py. For a stitch, Fiji exits 0 even when
     BigStitcher fails, so `ok` also needs the outcome file from stitch_check.py:
-    fused TIFFs present, and a fused image not far larger than the tile grid.
+    fused TIFFs present, and a fused image not far larger than the tile grid,
+    in x/y (else `oversized`) or in z (else `z_spread`).
     A stitch without an outcome file (before WP3, or the check failed) is
     `unchecked`, never `ok`. Other steps are `no_output` if their --output path
     was empty or missing after the run.
@@ -63,9 +70,12 @@ def step_status(row, outcome):
         return "no_output"
     if not bbox_ratio:
         return "unchecked"  # fused output exists, but its size couldn't be judged
+    depth_ratio = str(outcome.get("depth_ratio", ""))
     try:
         if float(bbox_ratio) > OVERSIZED_RATIO:
             return "oversized"
+        if depth_ratio and float(depth_ratio) > Z_SPREAD_RATIO:
+            return "z_spread"
     except ValueError:
         return "unchecked"
     return "ok"

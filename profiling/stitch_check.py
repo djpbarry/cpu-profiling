@@ -29,6 +29,11 @@ one row with OUTCOME_COLUMNS:
   bbox_ratio         max(fused_width / grid_width, fused_height / grid_height).
                      About 1.0-1.15 for a normal stitch; far above that when the
                      global optimisation scattered the tiles.
+  grid_depth         the same extent in z: the planes per tile (times the z/xy
+                     calibration), since every tile of a section has the same stage z
+  depth_ratio        fused_depth / grid_depth. About 1.2-1.4 for delaune's 5-plane
+                     tiles; far above that when pairwise shifts moved tiles in z
+                     (17-26 fused planes from JKAW216's 8-plane tiles)
   avg_error_px       BigStitcher's last "Avg Error" in the job log, if the log
                      was found (the final error of the global optimisation)
   log_path           the log that was read
@@ -56,7 +61,9 @@ from wrap import step_ident  # noqa: E402
 OUTCOME_COLUMNS = ["section", "slurm_job_id", "checked_utc", "stitch_exit_code",
                    "fused_files", "fused_bytes", "fused_width", "fused_height", "fused_depth",
                    "grid_width", "grid_height", "n_views", "bbox_ratio",
-                   "avg_error_px", "log_path", "error"]
+                   "avg_error_px", "log_path", "error",
+                   # Added 2026-12-10, at the end so older outcome files still line up.
+                   "grid_depth", "depth_ratio"]
 
 AVG_ERROR = re.compile(r"Avg Error:\s*([0-9.Ee+-]+)\s*px")
 
@@ -125,7 +132,7 @@ def affine(text):
 
 
 def grid_extent(xml_path):
-    """(width, height, n_views): extent of all tiles at their pre-stitching positions.
+    """(width, height, depth, n_views): extent of all tiles at their pre-stitching positions.
 
     Each view's position is its registration without the "Stitching Transform",
     i.e. the stage-position translation composed with the calibration.
@@ -134,8 +141,8 @@ def grid_extent(xml_path):
     sizes = {}
     for setup in root.iter("ViewSetup"):
         sizes[setup.find("id").text.strip()] = [float(x) for x in setup.find("size").text.split()]
-    x0 = y0 = float("inf")
-    x1 = y1 = float("-inf")
+    x0 = y0 = z0 = float("inf")
+    x1 = y1 = z1 = float("-inf")
     views = 0
     for reg in root.iter("ViewRegistration"):
         size = sizes.get(reg.get("setup"))
@@ -151,13 +158,16 @@ def grid_extent(xml_path):
                   for c in range(4)] for r in range(3)]
         for cx in (0.0, size[0]):
             for cy in (0.0, size[1]):
-                gx = m[0][0] * cx + m[0][1] * cy + m[0][3]
-                gy = m[1][0] * cx + m[1][1] * cy + m[1][3]
-                x0, x1, y0, y1 = min(x0, gx), max(x1, gx), min(y0, gy), max(y1, gy)
+                for cz in (0.0, size[2]):
+                    gx = m[0][0] * cx + m[0][1] * cy + m[0][2] * cz + m[0][3]
+                    gy = m[1][0] * cx + m[1][1] * cy + m[1][2] * cz + m[1][3]
+                    gz = m[2][0] * cx + m[2][1] * cy + m[2][2] * cz + m[2][3]
+                    x0, x1, y0, y1 = min(x0, gx), max(x1, gx), min(y0, gy), max(y1, gy)
+                    z0, z1 = min(z0, gz), max(z1, gz)
         views += 1
     if not views:
         raise ValueError("no view registrations")
-    return x1 - x0, y1 - y0, views
+    return x1 - x0, y1 - y0, z1 - z0, views
 
 
 def find_log(job_id):
@@ -203,10 +213,13 @@ def check(section, output_dir, exit_code, job_id, log_path):
     xml_path = os.path.join(output_dir, section + "_dataset.xml")
     if os.path.isfile(xml_path):
         try:
-            gw, gh, row["n_views"] = grid_extent(xml_path)
+            gw, gh, gd, row["n_views"] = grid_extent(xml_path)
             row["grid_width"], row["grid_height"] = int(round(gw)), int(round(gh))
+            row["grid_depth"] = "{:.2f}".format(gd)
             if row["fused_width"] != "" and gw > 0 and gh > 0:
                 row["bbox_ratio"] = "{:.3f}".format(max(row["fused_width"] / gw, row["fused_height"] / gh))
+            if row["fused_depth"] not in ("", None) and gd > 0:
+                row["depth_ratio"] = "{:.3f}".format(row["fused_depth"] / gd)
         except Exception as exc:
             errors.append("dataset XML: {}".format(exc))
     else:
@@ -250,9 +263,9 @@ def main(argv=None):
             writer.writeheader()
             writer.writerow(row)
         os.replace(tmp, path)
-        print("profiling/stitch_check.py: fused={} {}x{}x{} bbox_ratio={} avg_error={} -> {}".format(
+        print("profiling/stitch_check.py: fused={} {}x{}x{} bbox_ratio={} depth_ratio={} avg_error={} -> {}".format(
             row["fused_files"], row["fused_width"], row["fused_height"], row["fused_depth"],
-            row["bbox_ratio"], row["avg_error_px"], path), file=sys.stderr)
+            row["bbox_ratio"], row["depth_ratio"], row["avg_error_px"], path), file=sys.stderr)
     except Exception as exc:  # never affect the stitch's outcome
         print("profiling/stitch_check.py: warning: could not record outcome: {}".format(exc),
               file=sys.stderr)

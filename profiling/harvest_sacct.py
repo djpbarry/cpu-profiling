@@ -61,7 +61,7 @@ JOB_COLUMNS = [
     "submit", "start", "end", "queue_wait_s", "elapsed_s", "alloc_cpus", "total_cpu_s",
     "cpu_efficiency", "core_h_alloc", "core_h_used", "max_rss_mb", "req_mem_gb", "nodelist",
     "workdir", "log_path", "section", "raw_dir", "input_dir", "output_dir", "profiled",
-    "status", "fused_files", "fused_bytes", "bbox_ratio", "avg_error_px",
+    "status", "fused_files", "fused_bytes", "bbox_ratio", "avg_error_px", "depth_ratio",
 ]
 SECTION_COLUMNS = [
     "section", "raw_dir", "raw_bytes", "raw_tiles", "users",
@@ -377,7 +377,7 @@ def job_row(job_id, entry, kind, log_dirs, pmap):
 
     row["status"], outcome = job_status(row, kind, log, pmap)
     if outcome:
-        for key in ("fused_files", "fused_bytes", "bbox_ratio", "avg_error_px"):
+        for key in ("fused_files", "fused_bytes", "bbox_ratio", "avg_error_px", "depth_ratio"):
             row[key] = outcome.get(key, "")
     return row
 

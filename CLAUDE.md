@@ -114,12 +114,15 @@ An empty `exit_code` in `steps.csv` means the step is still running or was kille
   - `stitch_exit_code`; `fused_files`/`fused_bytes` (`*.tif` in the output dir, what upstream's cleanup looks for);
   - `fused_width/height/depth` of the largest, from its TIFF header. BigStitcher's fused stacks are ImageJ TIFFs over 4 GB: big-endian classic TIFF with one IFD, depth only in the description (`images=N`), so the IFD chain can't be counted;
   - `grid_width/height`: the tiles' extent at their stage positions, from the dataset XML (each view's transforms minus `Stitching Transform`), and `bbox_ratio` = max(fused / grid) over x and y;
+  - `grid_depth` and `depth_ratio` = fused depth / grid depth (added 2026-12-10, as the last two columns so older files still line up). Every tile of a section has the same stage z, so `grid_depth` is the planes per tile;
   - `avg_error_px`: the last `Avg Error` in the job log, found with `scontrol show job` (blank if not found);
   - `error`: anything it couldn't determine. It always exits 0.
 - **Backfilling a past stitch:** pass `--job-id <id> --log slurm-<id>.out --exit-code 0` while its output dir still exists.
 - **Status:** `collect_steps.py` adds a `status` column to `steps.csv` (`step_status`) and merges `outcome.csv`:
   - `incomplete` (empty `exit_code`), `timeout`, `failed` (non-zero exit), for every step;
-  - stitch: `no_output` (no fused TIFF), `oversized` (`bbox_ratio` > `OVERSIZED_RATIO` = 1.5), `ok`, or `unchecked` (no outcome file, or size couldn't be judged; never counted as `ok`);
+  - stitch: `no_output` (no fused TIFF), `oversized` (`bbox_ratio` > `OVERSIZED_RATIO` = 1.5), `z_spread` (`depth_ratio` > `Z_SPREAD_RATIO` = 1.5), `ok`, or `unchecked` (no outcome file, or size couldn't be judged; never counted as `ok`);
+  - `z_spread` needs `depth_ratio`, so outcome files written before 2026-12-10 can't show it. Re-run `stitch_check.py` on such a stitch (backfill form, while its output dir exists) to add it.
+  - **Measured 2026-12-10** on every existing stitch (read-only over Z:): all 15 `delaune` stitches with output are 6 planes from 5-plane tiles (1.2), the 2 oversized ones included, so the z and x/y checks don't overlap. JKAW216 0260/0120/0150 are 2.125/2.75/3.25, so all three would be `z_spread`. 1.5 allows up to 12 fused planes from 8-plane tiles.
   - positions/convert: `no_output` if `output_bytes` is 0, else `ok`.
   - Thresholds live in `collect_steps.py`, so they can be changed and re-applied without rerunning anything.
 - **Tested** locally by backfilling the 20 baseline stitches (reading `stitched/` and the logs over the Z: mount, into a local copy of `prof_brain`), then for real on the HPC: 13 `ok`, 5 `no_output`, 2 `oversized`, matching the log analysis exactly. Good stitches have `bbox_ratio` 1.05–1.13; 0098 and 0163 have 3.38 and 5.17. Also tested: status rules for every case, TIFF reading (little/big-endian, BigTIFF, ImageJ), and a stitch with no output dir. Confirmed inside SLURM jobs in the first JKAW216 run (2026-12-09).
@@ -412,7 +415,7 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 - **Alignment is doubtful:**
   - final avg errors of 27–61 px against about 20 px of overlap;
   - fused depth **17–26 planes from 8-plane stacks**, so tiles were displaced in z by up to about 18 planes (phase correlation in z on 8 planes at 2× downsampling).
-  - `bbox_ratio` (x/y only) is 1.06–1.09 and so doesn't catch it. Add a z check to `stitch_check` (fused depth ÷ planes per tile), and compare with StitchIt's reference stitch.
+  - `bbox_ratio` (x/y only) is 1.06–1.09 and so doesn't catch it. Now caught by `depth_ratio` / `z_spread` (2026-12-10; see WP3). Still to do: compare with StitchIt's reference stitch.
 
 **WP6: tiles per conversion task (written 2026-12-09, not yet run on the HPC).** This measures how much of conversion's 48–141 s per tile is overhead rather than conversion. It's an opt-in experiment, not a parent-repo change, unless the results justify proposing one.
 
@@ -456,6 +459,20 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
     That's 7 sections' worth of stitches (each about 0.24 core-h) as a side effect.
     - No `-r`, deliberately: this keeps the sweep comparable with `prof_jk`'s 0260 (1.0 µm), and pixel size shouldn't affect conversion cost.
     - K = 128 gives only 3 tasks (128 + 128 + 10 tiles), so its fit rests on 2 full tasks. That's enough to estimate the per-tile slope b, but not its spread.
+    - **Submitted 2026-12-10**, from a checkout without `depth_ratio`. So its stitches can't show `z_spread` until backfilled (next item).
+- **Backfill `depth_ratio` for JKAW216 stitches** (repo root, after pulling the 2026-12-10 `stitch_check.py`). For `prof_jk`, from its outcome file names:
+  ```
+  while read s j; do
+    python3 profiling/stitch_check.py --profile-dir prof_jk --section JKAW216-$s \
+      --output stitched_jk/JKAW216-$s-fused --exit-code 0 --job-id $j --log slurm-$j.out
+  done <<'EOF'
+  0120 66201753
+  0150 66201827
+  0260 66195955
+  EOF
+  python3 profiling/collect_steps.py prof_jk
+  ```
+  Expect `stitch: 3 z_spread, 2 no_output`. Do the same for each `wp6/prof_*` once its stitch has finished, with `--output wp6/st_<run>/JKAW216-0260-fused` and the job ID from `wp6/prof_<run>/outcome/`. `-x` deletes the converted tiles, not the stitched output, so this works after cleanup.
 - **⚠ Port the five parent-repo changes** (header skip, `fix_scanimage_averaging`, `-t`, `-r`, array ranges and submission guard) to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing). See the list at the top of "Profiling fork". None has been ported yet.
 - **Pixel size on JKAW216:** `prof_jk` used the 1.0 µm default (submitted before `-r` existed). Rerun one of its sections with `-r 0.98` to see whether pixel size changes cost (expected: no) or alignment (expected: yes), and use `-r 0.98` for later JKAW216 benchmark runs (WP4, WP5). Note for `-n`: JKAW216 sections are numbered from 0000, so `-n N` is section N−1, as for `delaune` (`-n 121,151,261` gave 0120, 0150, 0260).
 - **Check that the ScanImage fix leaves `delaune` untouched,** on the HPC from the repo root (should print `True`):
