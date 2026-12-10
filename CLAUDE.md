@@ -51,7 +51,7 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
 
    Tested locally with a stub `sbatch` that refuses `--array` values over 4,000 characters: a 1,218-tile section, a partly converted one and a 3-tile one all get correct ranges and `afterok` stitches, and a failed conversion submission submits no stitch. `-f` lists are passed through as given.
 
-6. **Batch conversion: several tiles per Python process** (`submit_all_jobs.sh -k K -m batch`, `TILES_PER_TASK`/`CONVERT_MODE` in `ome_convert.sh`, `convert_brainsaw_tiffs.py --tile`; agreed with Dave 2026-12-10). A cost fix. Converting a tile takes about 0.1 s, but each conversion task spends about 28 s starting `pixi run python` and its imports. So at one tile per task, conversion is 90–99% of a section's allocation, and nearly all of that is start-up. Batch with K = 128 cut conversion from 4.08 to 0.06 core-h on 266 tiles, about 70× less, with no loss of turnaround. See "WP6 sweep results" below.
+6. **Batch conversion: several tiles per Python process** (`submit_all_jobs.sh -k K -m batch`, `TILES_PER_TASK`/`CONVERT_MODE` in `ome_convert.sh`, `convert_brainsaw_tiffs.py --tile`; agreed with Dave 2026-12-10). A cost fix. Converting a tile takes about 0.1 s, but each conversion task spends about 28 s starting `pixi run python` and its imports, plus 15–20 s of SLURM job start-up. So at one tile per task, conversion is 90–99% of a section's allocation, and nearly all of that is start-up. Batch with K = 128 cut conversion's true allocation (sacct) from 7.05 to 0.09 core-h on 266 tiles, about 78× less, with no loss of turnaround. See "WP6 sweep results" below.
    - **Before proposing it,** settle the default K and check that `delaune` gains as much (see "WP6 follow-ups" in "Still open").
    - Loop mode (`-m loop`) was only for the experiment and needn't go upstream.
    - The fixed `Image:0`/`Pixels:0` IDs in `build_ome_metadata` must go with it, or batch tiles after the first get mismatched IDs.
@@ -459,6 +459,19 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 | batch, K = 32 | 9 | 32 s | 1.1 s | 0.21 s | 0.16 / 0.02 | 12.5 MB | 0.6 min |
 | batch, K = 128 | 3 | 40 s | 0.4 s | 0.12 s | **0.06** / 0.01 | 11.6 MB | 0.7 min |
 
+- **True allocation, from sacct** (`prof_harvest_wp6`, 2026-12-10; `Elapsed` × AllocCPUS, so including job start-up):
+
+  | Run | Median `Elapsed` per task | Core-h from sacct | Core-h from `wall_s` | Start-up outside `wall_s`, per task |
+  |---|---|---|---|---|
+  | K = 1 | 49 s | **7.05** | 4.08 | 20 s |
+  | loop, K = 8 / 32 / 128 | 71 / 140 / 657 s | 1.40 / 0.75 / 0.91 | 1.07 / 0.66 / 0.87 | 17–20 s |
+  | batch, K = 8 / 32 / 128 | 48 / 48 / 56 s | 0.91 / 0.24 / **0.09** | 0.57 / 0.16 / 0.06 | 16–18 s |
+
+  - Each task pays 15–20 s of SLURM job start-up (including the `--get-user-env` rebuild) before `wrap.py` starts. That's more than the 10 s seen in the smoke test, and `wall_s` misses it.
+  - So the true saving is larger: **7.05 → 0.09 core-h, about 78×** at K = 128, and about 29× at K = 32.
+  - A K = 1 task really takes 49 s, of which about 0.1 s is converting the tile.
+  - The 7 stitches: 133–155 s `Elapsed`, 0.22–0.26 core-h each. With batch at K = 128, the stitch is about 73% of the section's allocation.
+  - **Whole JKAW216 brain** (about 300,000 tiles), from sacct: conversion about **7,950 core-h at K = 1**, against about **100 core-h batched at K = 128**.
 - **Fits of wall time per task against tiles per task** (K = 1 in both):
   - batch: **27.7 s + 0.11 s per tile**;
   - loop: 20.5 s + 5.3 s per tile.
@@ -466,7 +479,7 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
   - about 28 s per task for a cold `pixi run python` and the imports on a fresh node;
   - about 5 s for each later, warm one in loop mode.
   - Per-tile CPU falls from 4.7 s to 0.12 s, and `io_rchar` from 51 to 12 MB (the environment, read again for each process).
-- **So conversion's cost is almost all start-up, and batch mode removes it:** 0.06 core-h at K = 128 against 4.08 at K = 1, about 70× less, with no loss of turnaround. Every batch run finished within 0.7 min of starting.
+- **So conversion's cost is almost all start-up, and batch mode removes it:** 0.06 core-h at K = 128 against 4.08 at K = 1 by `wall_s`, about 70× less (78× by sacct; see below), with no loss of turnaround. Every batch run finished within 0.7 min of starting.
   - Loop mode saves only the SLURM side (scheduling, the `--get-user-env` rebuild). Its gain over K = 1 stops at K ≈ 32, and at K = 128 each task is serial for over 10 min.
   - With batching, the stitch (about 0.22 core-h) becomes most of the section's cost; at K = 1 conversion was 95%.
 - **The first run's 141 s per tile was transient:** the same section and command, K = 1, took a median 30 s this time (113–164 s then). It wasn't the conversion, which is 0.1 s. It was start-up under different filesystem conditions, or the first use of the re-solved environment. Expect per-task overhead to vary between about 30 and 140 s.
@@ -484,9 +497,43 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 
 **Decision (Dave, 2026-12-09): JKAW216 is the benchmark dataset from now on** (WP4 thread scaling, WP5 size ladder, and later runs). The `delaune` 20-section run stays as the "upstream as it stands" baseline.
 
+**Refocus (Dave, 2026-12-10).** Compared with gpu-benchmark, this repo had spent five days on side questions without producing its headline number. The plan from now on, in order, is to finish the deliverable:
+1. **WP5:** a size ladder of whole JKAW216 sections, giving core-h per TB raw for conversion and stitching.
+2. **WP4:** thread scaling. Add `--cpus N` (SLURM CPUs and Fiji threads), then sweep one section of about 1,000 tiles at N = 1–32 with 2 repeats, in one submission.
+3. **WP7:** the storage multiplier, mostly from existing `steps.csv` rows.
+4. **WP9:** `summarise.py` → `cpu_intensity_summary.csv` and one figure, porting gpu-benchmark's `fit_scaling.py`.
+
+Everything else in "Still open" below is **parked as findings**, not worked on, unless it blocks one of these: alignment and `z_spread` (a caveat on stitch results), porting the six parent-repo changes, the `delaune` batch check, the WP8 follow-ups, "missing plane", the 112 GB of stitch reads, and acceptance criterion 1 (stitch output isn't deterministic, so byte-identical output can't be shown).
+
+**WP5 ladder (planned 2026-12-10, not yet submitted):** 11 whole sections from the back half of the brain, where tile count falls steadily. Tile counts were taken for all 305 sections over Y: (read-only): 260–1,364 tiles (median 1,008), 279,417 tiles and 386 GB in all. About 980 tiles at the front, a peak of 1,364 around 0120, down to 260 at the back.
+
+| Section | 0260 | 0270 | 0247 | 0241 | 0232 | 0223 | 0214 | 0201 | 0177 | 0150 | 0120 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Tiles | 266 | 336 | 414 | 500 | 588 | 690 | 800 | 910 | 1,053 | 1,218 | 1,364 |
+| `-n` | 261 | 271 | 248 | 242 | 233 | 224 | 215 | 202 | 178 | 151 | 121 |
+
+- **Settings:**
+  - `-r 0.98`, the real pixel size;
+  - batch conversion with `-k 32`, which is close to batching's cost floor while keeping each task's failure small;
+  - `-x` cleanup;
+  - one run, no repeats, since the WP6 stitches agree within ±6%.
+- **Includes 0120/0150/0260 from `prof_jk`,** so this run also gives the pixel-size comparison.
+- **Command** (repo root, after `git pull`; `positions_jk` already holds 0120/0150/0260's CSVs, and positions jobs make the rest):
+  ```
+  J=/nemo/stp/lm/working/barryd/hpc/fiji-latest-20261123/Fiji/fiji-java21.sh
+  I=/nemo/project/proj-lm-kohlj/working/brainsaw_data/JKAW216/rawData
+  bash ./submit_all_jobs.sh -i $I -t ./positions_jk -j $J -r 0.98 -k 32 -m batch -x \
+    -n 261,271,248,242,233,224,215,202,178,151,121 \
+    -c ./ladder/conv -s ./ladder/stitched -p ./ladder/prof
+  ```
+- **Expected cost:** conversion about 0.24 core-h per 266 tiles (sacct, batch K = 32), about 7 core-h for the ladder's 8,139 tiles. Stitches from about 0.25 core-h (266 tiles) to about 5 core-h (1,364 tiles), about 25 core-h in all, dominated by `optimize` on the big sections. 0120's stitch took 52 min of its 2 h limit.
+- **Expected status:** probably `z_spread` for most sections, as in `prof_jk`. That's recorded as a caveat, not fixed.
+
 **Still open:**
 - **WP6 follow-ups** (sweep done 2026-12-10; results in "WP6 sweep results" above):
-  - **Get the true allocation from sacct.** `wall_s` leaves out job start-up (about 10 s per task in the smoke test), which matters most at K = 1. Run `python3 profiling/harvest_sacct.py prof_harvest_wp6 --start 2026-12-10` and compare each run's `core_h_alloc` (from `Elapsed`) with the `wall_s`-based figures.
+  - ~~Get the true allocation from sacct~~ **Done 2026-12-10** (see "True allocation, from sacct" in the results).
+    - That harvest first showed loop_128's two full tasks as `upstream`. Fixed in `harvest_sacct.py`: the profiled mark is the log's last line, and only stitch logs were searched past the first 256 KB, while a 128-tile loop task logs 263 KB. Now any log longer than that is searched in full.
+    - Re-running locally from the saved `sacct_raw.txt` gives `profiled 358, upstream 0`.
   - **Batch mode is parent-repo change 6** (Dave, 2026-12-10). Before proposing it, choose the default K; see the results for the trade-offs.
   - Check whether `delaune` gains as much. Its per-tile CPU (5.8 s) matches JKAW216's start-up cost, so probably yes. One section with `-k 32` against the baseline would show it.
 - **The sweep that was run** (on 0260, 266 tiles): K = 8, 32, 128 in both modes, plus a fresh K = 1 control, all submitted together so they share conditions. Each has its own `-c`/`-s`/`-p`, because resume skips converted tiles and fused sections.
@@ -514,7 +561,8 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
   ```
   The sweep's stitch job IDs: k1 66247207, loop_8 66247310, loop_32 66247313, loop_128 66247316, batch_8 66247319, batch_32 66247419, batch_128 66247422 (`--output wp6/st_<run>/JKAW216-0260-fused`). `-x` deletes the converted tiles, not the stitched output, so a backfill works after cleanup.
 - **⚠ Port the six parent-repo changes** (header skip, `fix_scanimage_averaging`, `-t`, `-r`, array ranges and submission guard, batch conversion) to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing). See the list at the top of "Profiling fork". None has been ported yet.
-- **Pixel size on JKAW216:** `prof_jk` used the 1.0 µm default (submitted before `-r` existed). Rerun one of its sections with `-r 0.98` to see whether pixel size changes cost (expected: no) or alignment (expected: yes), and use `-r 0.98` for later JKAW216 benchmark runs (WP4, WP5). Note for `-n`: JKAW216 sections are numbered from 0000, so `-n N` is section N−1, as for `delaune` (`-n 121,151,261` gave 0120, 0150, 0260).
+- **Pixel size on JKAW216:** `prof_jk` used the 1.0 µm default (submitted before `-r` existed). The WP5 ladder reruns 0120, 0150 and 0260 with `-r 0.98`, which gives the comparison: cost (expected: no change) and alignment (expected: some change).
+- **`-n` on JKAW216: `-n N` is section N−1** (`-n 121,151,261` gave 0120, 0150, 0260). Sections are numbered 0001–0305, so the offset isn't from numbering. It's because `submit_all_jobs.sh` lists directories with `find | sort`, which sorts by locale, ignoring case, so `rawData/averageDir` comes first (`-n 1`). `stitchitPreProcessingFiles` sorts last. Without `-n`, both would be treated as sections.
 - **Check that the ScanImage fix leaves `delaune` untouched,** on the HPC from the repo root (should print `True`):
   ```
   pixi run --frozen python -c "from pathlib import Path; import numpy as np; from bioio import BioImage; from convert_brainsaw_tiffs import fix_scanimage_averaging as f; p = Path('/nemo/project/proj-miguel-aliaga-brainsaw/data/delaune_220501_hml_old_young_female_male/rawData/delaune_220501_hml_old_young_female_male-0007/delaune_220501_hml_old_young_female_male-0007_00001.tif'); d = np.asarray(BioImage(p).data); print(d.shape, f(p, d) is d)"

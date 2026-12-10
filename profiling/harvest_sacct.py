@@ -372,8 +372,12 @@ def job_row(job_id, entry, kind, log_dirs, pmap):
             row["section"] = os.path.basename(row["input_dir"]) if row["input_dir"] else ""
         if row["raw_dir"]:
             row["section"] = os.path.basename(row["raw_dir"])
+        # wrap.py prints the mark at the end. Scan the whole log when it's longer than
+        # the head: stitch logs always are, and so are multi-tile conversion tasks
+        # (a 128-tile loop task logged 263 KB, past LOG_HEAD_BYTES).
         row["profiled"] = "1" if (PROFILED_MARK in head or
-                                  (kind == "stitch" and log_mentions(log, PROFILED_MARK, pmap))) else "0"
+                                  (os.path.getsize(pmap(log)) > LOG_HEAD_BYTES
+                                   and log_mentions(log, PROFILED_MARK, pmap))) else "0"
 
     row["status"], outcome = job_status(row, kind, log, pmap)
     if outcome:
