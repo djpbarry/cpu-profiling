@@ -211,7 +211,13 @@ def main(argv=None):
         write_csv(stages_path, STAGE_COLUMNS, [])
         info, jars = fiji_info(args.fiji)
         repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        info += [("repo_commit", git_commit(repo_dir)), ("macro_source", os.path.abspath(args.macro))]
+        info += [("repo_commit", git_commit(repo_dir)), ("macro_source", os.path.abspath(args.macro)),
+                 # WP4: threads requested (submit_all_jobs.sh -u; blank = Java's own count)
+                 # and what SLURM allocated. ij_threads, from inside Fiji, shows what Java used.
+                 ("stitch_threads", os.environ.get("STITCH_THREADS", "")),
+                 ("slurm_cpus_per_task", os.environ.get("SLURM_CPUS_PER_TASK", "")),
+                 ("slurm_job_cpus_per_node", os.environ.get("SLURM_JOB_CPUS_PER_NODE", "")),
+                 ("slurm_mem_per_node_mb", os.environ.get("SLURM_MEM_PER_NODE", ""))]
         write_csv(runinfo_path, RUNINFO_COLUMNS, [[args.section, job_id, k, v] for k, v in info])
         with open(os.path.join(dirs["runinfo"], ident + "_jars.txt"), "w") as handle:
             handle.write("\n".join(jars) + "\n")

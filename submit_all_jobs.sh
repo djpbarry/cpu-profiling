@@ -18,6 +18,9 @@ usage() {
     echo "  -k  Tiles per conversion task (optional; fork only, WP6). Default: one tile per task."
     echo "  -m  With -k: 'batch' (default; one Python process for all K tiles) or 'loop'"
     echo "      (one Python process per tile, K in one task)."
+    echo "  -u  Stitch threads (optional; fork only, WP4): --cpus-per-task=N, and Java/Fiji"
+    echo "      limited to N processors. Default: upstream's allocation and Java's own count."
+    echo "  -g  Stitch memory (optional; fork only, WP4), e.g. 32G. Default: upstream's 128G."
     exit 1
 }
 
@@ -54,8 +57,10 @@ POSITIONS_BASE_DIR=""
 PIXEL_SIZE_XY=""
 TILES_PER_TASK=""
 CONVERT_MODE=""
+STITCH_THREADS=""
+STITCH_MEM=""
 
-while getopts "i:c:s:j:l:f:n:xp:t:r:k:m:" opt; do
+while getopts "i:c:s:j:l:f:n:xp:t:r:k:m:u:g:" opt; do
     case $opt in
         i) INPUT_BASE_DIR="$OPTARG" ;;
         c) CONVERTED_BASE_DIR="$OPTARG" ;;
@@ -70,9 +75,36 @@ while getopts "i:c:s:j:l:f:n:xp:t:r:k:m:" opt; do
         r) PIXEL_SIZE_XY="$OPTARG" ;;
         k) TILES_PER_TASK="$OPTARG" ;;
         m) CONVERT_MODE="$OPTARG" ;;
+        u) STITCH_THREADS="$OPTARG" ;;
+        g) STITCH_MEM="$OPTARG" ;;
         *) usage ;;
     esac
 done
+
+# Fork (-u/-g, WP4): the stitch's CPUs, threads and memory. Without them, both stay
+# empty and the stitch submission is exactly upstream's.
+#   -u N: --cpus-per-task=N, and STITCH_THREADS=N in the job, which
+#         profiling/fiji_java21.sh turns into -XX:ActiveProcessorCount=N, so Java
+#         (and the thread pools BigStitcher and ImageJ size from it) sees N
+#         processors even if SLURM allocates more to cover the memory request.
+#   -g M: --mem=M instead of run_bigstitcher.sh's 128G.
+stitch_export=""
+stitch_extra=()
+if [ -n "$STITCH_THREADS" ]; then
+    if ! [[ "$STITCH_THREADS" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Error: -u must be a positive whole number of threads (got '$STITCH_THREADS')"
+        exit 1
+    fi
+    stitch_export=",STITCH_THREADS=$STITCH_THREADS"
+    stitch_extra+=(--cpus-per-task="$STITCH_THREADS")
+fi
+if [ -n "$STITCH_MEM" ]; then
+    if ! [[ "$STITCH_MEM" =~ ^[1-9][0-9]*[KMGT]?$ ]]; then
+        echo "Error: -g must be a SLURM memory size such as 32G (got '$STITCH_MEM')"
+        exit 1
+    fi
+    stitch_extra+=(--mem="$STITCH_MEM")
+fi
 
 # Fork (-r): pass the XY pixel size to the conversion jobs. Without -r this stays
 # empty, so the conversion --export list is exactly upstream's.
@@ -243,7 +275,7 @@ for INPUT_DIR in "${dirs[@]}"; do
         echo "Submitted conversion job $conv_job_id for $INPUT_DIR (tiles: $array_spec)"
     fi
 
-    stitch_args=(--export=INPUT_DIR="$CONVERTED_DIR",OUTPUT_DIR="$STITCHED_DIR",FIJI_PATH="$FIJI_PATH""$profile_export" --parsable)
+    stitch_args=(--export=INPUT_DIR="$CONVERTED_DIR",OUTPUT_DIR="$STITCHED_DIR",FIJI_PATH="$FIJI_PATH""$stitch_export""$profile_export" --parsable "${stitch_extra[@]}")
     [ -n "$conv_job_id" ] && stitch_args+=(--dependency=afterok:"$conv_job_id")
     stitch_job_id=$(sbatch "${stitch_args[@]}" run_bigstitcher.sh)
     echo "Submitted stitching job $stitch_job_id for $CONVERTED_DIR"

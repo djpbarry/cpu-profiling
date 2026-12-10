@@ -90,13 +90,19 @@ def utc_now():
 
 
 def alloc_cpus():
-    """CPUs SLURM allocated to this task, as SLURM reports them ('' outside SLURM)."""
-    value = os.environ.get("SLURM_CPUS_PER_TASK")
-    if value:
-        return value
+    """CPUs SLURM allocated to this job, as SLURM reports them ('' outside SLURM).
+
+    SLURM_JOB_CPUS_PER_NODE first: it is the real allocation, which is what the job
+    is charged for. SLURM_CPUS_PER_TASK is only the request, and SLURM may allocate
+    more to cover the memory request (on nemo, --mem=128G brings 6 CPUs). Before
+    2026-12-10 the order was reversed, but no job set --cpus-per-task, so every
+    earlier row came from SLURM_JOB_CPUS_PER_NODE anyway.
+    """
     # e.g. "4", "4(x2)" or "4,2"; these jobs are single-task, single-node.
     value = os.environ.get("SLURM_JOB_CPUS_PER_NODE", "")
-    return value.split("(")[0].split(",")[0]
+    if value:
+        return value.split("(")[0].split(",")[0]
+    return os.environ.get("SLURM_CPUS_PER_TASK", "")
 
 
 def affinity_cpus():

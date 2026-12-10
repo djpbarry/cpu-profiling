@@ -126,6 +126,13 @@ jvm_opts=(
     -Djava.awt.headless=true
     -Dapple.awt.UIElement=true
 )
+# Threads (WP4; submit_all_jobs.sh -u N exports STITCH_THREADS=N): Java reports N
+# processors, so thread pools sized from availableProcessors() (BigStitcher's,
+# ImageJ's default thread count, the common ForkJoinPool, GC) use N. Unset: Java
+# counts the CPUs the job's cgroup allows, as before.
+if [ -n "${STITCH_THREADS:-}" ]; then
+    jvm_opts+=("-XX:ActiveProcessorCount=$STITCH_THREADS")
+fi
 
 # --- Arguments ---
 # Jaunch consumes --headless (headless mode comes from -Djava.awt.headless above).

@@ -58,11 +58,12 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
 
 Changes 1–5 keep upstream's behaviour when not triggered: no header, no averaging, no `-t`, no `-r`, and the same set of array tasks, now written as ranges. Change 6 is inert without `-k`; whether upstream should make it the default is part of the proposal.
 
-**Upstream files touched by profiling hooks (all inert without `PROFILE_DIR`, except WP6, which is inert without `-k`):**
+**Upstream files touched by profiling hooks (all inert without `PROFILE_DIR`, except WP4 and WP6, which are inert without their own options):**
 - `submit_all_jobs.sh`: `-p` flag; `$profile_export` appended to the three `--export` lists (empty string without `-p`).
 - `prepare_positions.sh`, `ome_convert.sh`, `run_bigstitcher.sh`: a `profile=()` array, set to a `profiling/wrap.py ... --` prefix only when `PROFILE_DIR` is set, placed in front of the step's command (`"${profile[@]}" <command>`). In `run_bigstitcher.sh` the prefix wraps the whole `timeout 119m fiji ...`, and the job still ends with `exit 0`.
 - `run_bigstitcher.sh` (WP2): `macro=./Run_BigStitcher.ijm`. Only when `PROFILE_DIR` is set, it's replaced with the path that `profiling/stitch_setup.py` prints, if that script succeeds. Fiji is called with `-macro "$macro"`, so without profiling the command is exactly upstream's.
 - `run_bigstitcher.sh` (WP3): `rc=$?` after the Fiji command. Only when `PROFILE_DIR` is set, it then runs `profiling/stitch_check.py` and ends with `exit "$rc"`; otherwise it reaches upstream's `exit 0`. The plan's separate `--strict-exit` flag was folded into `PROFILE_DIR`, since the plan says profiling runs always set it. Nothing depends on the stitch with `afterok` (cleanup uses `afterany`), so a non-zero exit changes only SLURM's recorded state.
+- WP4 (2026-12-10), inert without `-u`/`-g`: `submit_all_jobs.sh -u N`/`-g M` (`STITCH_THREADS`, `--cpus-per-task`, `--mem` on the stitch only). See "WP4: stitch threads and memory" below.
 - WP6 (2026-12-09), inert without `-k`; see "WP6: tiles per conversion task" below:
   - `submit_all_jobs.sh -k`/`-m`;
   - `ome_convert.sh`: `TILES_PER_TASK`/`CONVERT_MODE`;
@@ -514,6 +515,7 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
 
 - **Settings:**
   - `-r 0.98`, the real pixel size;
+  - no `-u`/`-g`: upstream's stitch allocation, 128 GB and 6 CPUs;
   - batch conversion with `-k 32`, which is close to batching's cost floor while keeping each task's failure small;
   - `-x` cleanup;
   - one run, no repeats, since the WP6 stitches agree within ±6%.
@@ -528,6 +530,24 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   ```
 - **Expected cost:** conversion about 0.24 core-h per 266 tiles (sacct, batch K = 32), about 7 core-h for the ladder's 8,139 tiles. Stitches from about 0.25 core-h (266 tiles) to about 5 core-h (1,364 tiles), about 25 core-h in all, dominated by `optimize` on the big sections. 0120's stitch took 52 min of its 2 h limit.
 - **Expected status:** probably `z_spread` for most sections, as in `prof_jk`. That's recorded as a caveat, not fixed.
+- **Submitted by Dave 2026-12-10.**
+
+**WP4: stitch threads and memory (written 2026-12-10, not yet run on the HPC).** Inert without the new options.
+- **`submit_all_jobs.sh -u N`:** the stitch gets `--cpus-per-task=N` and `STITCH_THREADS=N` in its `--export` list.
+  - `profiling/fiji_java21.sh` turns `STITCH_THREADS` into `-XX:ActiveProcessorCount=N`. Java then reports N processors, so every thread pool sized from `availableProcessors()` uses N: BigStitcher's, ImageJ's default thread count, the common ForkJoinPool and the GC.
+  - This holds even if SLURM allocates more CPUs to cover the memory request. 128 GB brought 6 CPUs, so `-u 1` with the default memory probably still allocates 6.
+  - It replaces the plan's `run("Memory & Threads...")`, which would only set ImageJ's own count, and avoids editing `run_bigstitcher.sh`.
+- **`submit_all_jobs.sh -g M`:** `--mem=M` for the stitch instead of 128G. Lowering it is the only way to get fewer than 6 CPUs allocated. The JVM heap follows, at 75% of the limit.
+- **Recorded:**
+  - `runinfo` gains `stitch_threads`, `slurm_cpus_per_task`, `slurm_job_cpus_per_node` and `slurm_mem_per_node_mb`. `ij_threads`, from inside Fiji, shows what Java actually used.
+  - `wrap.py`'s `alloc_cpus` now prefers `SLURM_JOB_CPUS_PER_NODE`, the real allocation, over `SLURM_CPUS_PER_TASK`, the request. No earlier job set `--cpus-per-task`, so earlier rows are unaffected.
+- **Tested locally (2026-12-10)** with a stub `sbatch`:
+  - without `-u`/`-g`, every `sbatch` call is identical to `HEAD`'s;
+  - `-u 8 -g 32G` adds `STITCH_THREADS=8`, `--cpus-per-task=8` and `--mem=32G` to the stitch only;
+  - `-u 0` and `-g lots` are refused before anything is submitted;
+  - `fiji_java21.sh --dry-run` adds `-XX:ActiveProcessorCount=4` only when `STITCH_THREADS=4`.
+  - **Not tested:** that BigStitcher really uses N threads. Check `ij_threads` in the run info, and that CPU used ÷ wall stays ≤ N.
+- **Limit:** `run_bigstitcher.sh` hard-codes `timeout 119m`, so a single-threaded stitch must finish within 2 h. That rules out the biggest sections at N = 1.
 
 **Still open:**
 - **WP6 follow-ups** (sweep done 2026-12-10; results in "WP6 sweep results" above):
