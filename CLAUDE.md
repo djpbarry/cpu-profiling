@@ -474,7 +474,12 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
   - conversion at K = 1: about 4,600 core-h allocated;
   - batch with K = 128: about 70 core-h.
   - Plus job start-up outside `wall_s`, which shrinks by the same factor as the task count.
-- **Stitches were reproducible:** 125–142 s wall and 255–266 s CPU across the 7 identical stitches, about ±6%. That's a noise floor for WP4/WP5. Their peak RSS varied more, from 1.9 to 2.7 GB.
+- **Stitch cost was reproducible:** 125–142 s wall and 255–266 s CPU across the 7 identical stitches, about ±6%. That's a noise floor for WP4/WP5. Their peak RSS varied more, from 1.9 to 2.7 GB.
+- **Stitch output isn't deterministic.** The 7 stitches had identical inputs, since conversion is bit-identical across modes, but gave two results:
+  - k1, loop_8, loop_32, batch_32 and batch_128: 16 planes, about 4071 × 5240, avg error about 26.93 px, `depth_ratio` 2.0;
+  - loop_128 and batch_8: 17 planes, 4072 × 5218, avg error about 26.87 px, `depth_ratio` 2.125. This matches the first 0260 run.
+  - Probably multithreading in BigStitcher's pairwise shifts or optimisation; the same was seen on `delaune` (fused sizes differed between two runs of one section).
+  - Too small to change status or cost, but compare outputs between runs by these measures, never byte for byte.
 - **Choosing K** (for an upstream default): larger K cuts start-up further, but a failed tile fails its whole task's `afterok` and a rerun redoes the task. Batch at K = 32–128 costs 0.06–0.16 core-h per 266 tiles, against 4.08 at K = 1. Batch time per task is 28 s + 0.11 s × K, so even K = 1,000 is under 3 min.
 
 **Decision (Dave, 2026-12-09): JKAW216 is the benchmark dataset from now on** (WP4 thread scaling, WP5 size ladder, and later runs). The `delaune` 20-section run stays as the "upstream as it stands" baseline.
@@ -497,20 +502,17 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
     That's 7 sections' worth of stitches (each about 0.24 core-h) as a side effect.
     - No `-r`, deliberately: this keeps the sweep comparable with `prof_jk`'s 0260 (1.0 µm), and pixel size shouldn't affect conversion cost.
     - K = 128 gives only 3 tasks (128 + 128 + 10 tiles), so its fit rests on 2 full tasks. That's enough to estimate the per-tile slope b, but not its spread.
-    - **Submitted 2026-12-10**, from a checkout without `depth_ratio`. So its stitches can't show `z_spread` until backfilled (next item).
-- **Backfill `depth_ratio` for JKAW216 stitches** (repo root, after pulling the 2026-12-10 `stitch_check.py`). For `prof_jk`, from its outcome file names:
+    - **Submitted 2026-12-10**, from a checkout without `depth_ratio`, then backfilled (below).
+- **`depth_ratio` backfilled for JKAW216 (done 2026-12-10):** `prof_jk` gives `stitch: 3 z_spread, 2 no_output`, and every `wp6/prof_*` gives `stitch: 1 z_spread`. To backfill other stitches, use a `for` loop over `section:jobid` pairs, not a heredoc: a pasted heredoc whose `EOF` line didn't match left the shell waiting for input.
   ```
-  while read s j; do
+  for sj in 0120:66201753 0150:66201827 0260:66195955; do
+    s=${sj%:*}; j=${sj#*:}
     python3 profiling/stitch_check.py --profile-dir prof_jk --section JKAW216-$s \
       --output stitched_jk/JKAW216-$s-fused --exit-code 0 --job-id $j --log slurm-$j.out
-  done <<'EOF'
-  0120 66201753
-  0150 66201827
-  0260 66195955
-  EOF
+  done
   python3 profiling/collect_steps.py prof_jk
   ```
-  Expect `stitch: 3 z_spread, 2 no_output`. Do the same for each `wp6/prof_*`, with `--output wp6/st_<run>/JKAW216-0260-fused`. The sweep's stitch job IDs: k1 66247207, loop_8 66247310, loop_32 66247313, loop_128 66247316, batch_8 66247319, batch_32 66247419, batch_128 66247422. `-x` deletes the converted tiles, not the stitched output, so this works after cleanup.
+  The sweep's stitch job IDs: k1 66247207, loop_8 66247310, loop_32 66247313, loop_128 66247316, batch_8 66247319, batch_32 66247419, batch_128 66247422 (`--output wp6/st_<run>/JKAW216-0260-fused`). `-x` deletes the converted tiles, not the stitched output, so a backfill works after cleanup.
 - **⚠ Port the six parent-repo changes** (header skip, `fix_scanimage_averaging`, `-t`, `-r`, array ranges and submission guard, batch conversion) to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing). See the list at the top of "Profiling fork". None has been ported yet.
 - **Pixel size on JKAW216:** `prof_jk` used the 1.0 µm default (submitted before `-r` existed). Rerun one of its sections with `-r 0.98` to see whether pixel size changes cost (expected: no) or alignment (expected: yes), and use `-r 0.98` for later JKAW216 benchmark runs (WP4, WP5). Note for `-n`: JKAW216 sections are numbered from 0000, so `-n N` is section N−1, as for `delaune` (`-n 121,151,261` gave 0120, 0150, 0260).
 - **Check that the ScanImage fix leaves `delaune` untouched,** on the HPC from the repo root (should print `True`):
