@@ -508,6 +508,21 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 3. **WP7:** the storage multiplier, mostly from existing `steps.csv` rows.
 4. **WP9:** `summarise.py` → `cpu_intensity_summary.csv` and one figure, porting gpu-benchmark's `fit_scaling.py`.
 
+**Write-up (Dave, 2026-12-11):** the results are written up in `README.md` ("Results: one whole brain, JKAW216"). **`delaune` is left out of the README,** because 7 of its 20 sections failed to stitch; its data and findings stay here. The whole-brain table in the README combines:
+- conversion from sacct, so including job start-up: about 7,400 core-h at K = 1, and about 250 batched at K = 32 (from WP6's per-tile rate; the ladder's own runs suggest about 170);
+- the stitch at 6 CPUs, 470 core-h (the WP5 power law);
+- upstream's idle stitch, 305 × 12 core-h, about 3,700. This replaces the stitch's own cost rather than adding to it, because each idle stitch runs to the 2 h timeout;
+- the 2-CPU estimate, about 320.
+
+`docs/cpu_intensity.png` was redrawn without `delaune` on 2026-12-11:
+- **Command,** run locally from copies of `ladder/prof` and `wp4/prof` merged with `collect_steps.py`:
+  `summarise.py --run JKAW216=ladder/prof --run JKAW216=wp4/prof --section-sizes JKAW216=jkaw_sections.csv`.
+- **Section sizes:** `jkaw_sections.csv` was recreated over Y: with a read-only `scandir`: 305 sections, 279,417 tiles, 386.3 GB.
+- **Axis:** `summarise.py`'s size-panel ticks now follow the data's range, instead of being fixed at 0.3–8 GB for `delaune`.
+- **Gotcha: pooling.** `summarise.py` pools runs by dataset, so WP4's second conversion of 0177 is added to the conversion rate, giving 250 rather than 226 core-h/TB. WP4's 0177 may also displace the ladder's 0177 in the storage figures, but that's unconfirmed. Together they give 4.06/3.4× rather than 4.46/3.83×.
+  - The stitching, fit and thread rows are unaffected.
+  - The README's conversion and storage figures are the ladder's alone (`--run JKAW216=ladder/prof`): 226 core-h/TB, 87 core-h for the brain, 4.46× / 3.83×. They match the earlier analysis.
+
 Everything else in "Still open" below is **parked as findings**, not worked on, unless it blocks one of these: alignment and `z_spread` (a caveat on stitch results), porting the seven parent-repo changes, the `delaune` batch check, the WP8 follow-ups, "missing plane", the 112 GB of stitch reads, and acceptance criterion 1 (stitch output isn't deterministic, so byte-identical output can't be shown).
 
 **WP5 ladder (run 2026-12-10; results below):** 11 whole sections from the back half of the brain, where tile count falls steadily. Tile counts were taken for all 305 sections over Y: (read-only): 260–1,364 tiles (median 1,008), 279,417 tiles and 386 GB in all. About 980 tiles at the front, a peak of 1,364 around 0120, down to 260 at the back.

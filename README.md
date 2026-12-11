@@ -1,3 +1,4 @@
+
 # CPU Profiling of BrainSaw Tile Stitching
 
 [![Python 3.13](https://img.shields.io/badge/python-3.13-blue.svg)](https://www.python.org/downloads/)
@@ -16,44 +17,130 @@ CPU counterpart of [gpu-benchmark](https://github.com/djpbarry/gpu-benchmark).
 With profiling off, the pipeline runs as upstream does. The exceptions are a few bug fixes and
 opt-in options that should also go upstream (listed in `CLAUDE.md`).
 
-## Example results
+## Results: one whole brain, JKAW216
 
-> **These are results for two brains on one cluster:** the Crick's `ncpu` SLURM partition (256-CPU
-> nodes), BigStitcher 3.0.8 in Fiji "Latest" under Java 21, upstream's stitching parameters.
-> Costs depend on tile size, section size and image content, so measure your own (steps 3–5).
-> Stitching quality is poor on both brains (see "Things to know"); the costs are real, the
-> alignments are not good.
+> **Scope.** One mouse brain (JKAW216: 305 sections, 279,417 tiles, 386 GB raw), on one cluster:
+> the Crick's `ncpu` SLURM partition (256-CPU nodes, `MaxMemPerCPU` 28 GB). Fiji "Latest" with
+> BigStitcher 3.0.8 under Java 21, with upstream's stitching parameters. Measured in December 2026
+> on 11 whole sections spanning the brain's range of sizes, plus sweeps of threads and tiles per
+> task. Costs depend on tile size, section size and image content, so treat these as one data
+> point and measure your own (steps 3–5). The stitching ran, but its alignment is poor (see
+> "Caveats"): the costs are real, but the fused images aren't good.
 
 ![Stitching cost against threads, section size and tiles](docs/cpu_intensity.png)
 
-| Brain | Tiles per section | Step | Configuration | Core-h per TB raw |
-|---|---|---|---|---|
-| JKAW216 (305 sections, 386 GB) | 260–1,364 (290 × 290 × 8) | conversion | 32 tiles per task | 226 |
-| | | stitching | 6 CPUs, 128 GB (upstream) | **1,211** (brain-weighted) |
-| `delaune` (262 sections, 1.9 TB) | 525 (854 × 854 × 5, 2 channels) | conversion | 1 tile per task (upstream) | 1,810 |
-| | | stitching | 6 CPUs, 128 GB (upstream) | 254 |
+### Summary
 
-- **Converting a tile takes about 0.1 s; starting the task takes about 45 s.** Upstream converts one
-  tile per SLURM task, so conversion is almost all start-up (SLURM, pixi, Python imports).
-  Converting 128 tiles per task cut conversion's allocation about 78× (7.05 → 0.09 core-h for a
-  266-tile section, from sacct), with no loss of turnaround. For a whole JKAW216 brain: about
-  7,400 core-h at one tile per task, against about 90 at 128 tiles per task.
-- **Stitching cost grows faster than section size.** Resaving to HDF5 and fusion grow linearly with
-  bytes, but the global optimisation grows with tile count, with an exponent of about 2.4. On
-  JKAW216's largest sections it is 82% of the stitch. Overall, stitch core-h grows as raw
-  bytes^1.72, so the whole-brain figure sums a power-law fit over the brain's real section sizes.
-- **A per-TB rate only carries over to similar tiles.** Per TB, JKAW216 stitching costs about 5×
-  `delaune`'s, because its tiles are 10× smaller, so a TB holds 10× more of them. Per tile,
-  `delaune` costs more, because each tile carries more bytes.
-- **Upstream's stitch allocation is far bigger than it needs.** Peak memory was 2.6–24 GB against a
-  128 GB request, and BigStitcher used 1.7–3.7 of its 6 CPUs. On a 1,053-tile section (left panel),
-  the cheapest allocation was the smallest, 2 CPUs: 1.14 core-h against 1.65 at upstream's 6 (31%
-  less), with turnaround going from 16 to 34 minutes. Wall time stopped improving at about 8
-  threads, and at 32 the stitch was slower and cost 9× as much. Resaving to HDF5 didn't speed up
-  at all; the global optimisation scaled to about 8 threads. Requesting 2 CPUs' worth of memory
-  for the stitch is one of the changes proposed upstream.
-- **Disk:** peak scratch is about 2.2× the raw data for `delaune` and 4.5× for JKAW216 (inflated by
-  misalignment in z, below), 1.8× and 3.8× after the converted tiles are deleted.
+**Stitching JKAW216 as upstream runs it would cost about 11,000 core-hours. Three changes bring that
+to about 570, roughly 20× less, without changing the stitched output.**
+
+| Configuration | Conversion | Stitching | Total core-h | Core-h per TB raw |
+|---|---|---|---|---|
+| Upstream as run: 1 tile per conversion task; the stitch idles until its 2 h timeout | ~7,400 | ~3,700 | **~11,100** | ~29,000 |
+| … stitch exits when BigStitcher finishes | ~7,400 | ~470 | ~7,900 | ~20,400 |
+| … and 32 tiles per conversion task, in one Python process | ~250 | ~470 | ~720 | ~1,900 |
+| … and the stitch on 2 CPUs instead of 6 | ~250 | ~320 | **~570** | **~1,500** |
+
+- A core-hour is wall time × allocated CPUs, busy or not, because that's what an allocation
+  costs. Conversion figures include SLURM's job start-up (from `sacct`). For the stitch, start-up
+  is negligible.
+- **Measured vs estimated:**
+  - The stitch at 6 CPUs is measured: a power-law fit to 11 sections, summed over all 305 sections' real sizes.
+  - The idle-stitch row is inferred from past upstream runs, in which every stitch ran to its timeout: 2 h × 6 CPUs per section.
+  - The 2-CPU row scales the 6-CPU figure by the saving measured on one 1,053-tile section; it isn't measured across sizes.
+  - Conversion at 32 tiles per task is about 250 core-h from the per-tile rate in the tiles-per-task sweep, and about 170 from the 11 sections' own runs. Start-up time varies between runs.
+
+### Conversion is almost all start-up
+
+Converting one tile takes about **0.1 s**. Upstream submits one SLURM task per tile, and each task
+first spends about 15–20 s in SLURM job start-up, then about 28 s starting `pixi run python` and
+importing its libraries. Same section (266 tiles) in every run below, from `sacct`:
+
+| Tiles per task | Mode | Median time per task | Core-h for the section |
+|---|---|---|---|
+| 1 (upstream) | – | 49 s | 7.05 |
+| 8 / 32 / 128 | one process per tile (`-m loop`) | 71 / 140 / 657 s | 1.40 / 0.75 / 0.91 |
+| 8 / 32 / 128 | one process per task (`-m batch`) | 48 / 48 / 56 s | 0.91 / 0.24 / **0.09** |
+
+- **Batching cuts conversion's cost about 78×** at 128 tiles per task, with no loss of
+  turnaround: every batched run finished within a minute of starting.
+- **Batch time per task ≈ 28 s + 0.11 s per tile**, so even 1,000 tiles per task takes under 3 minutes.
+- **Only one process per task helps much.** Packing several processes into a task (`loop`) saves SLURM's start-up but not Python's, and stops improving at about 32 tiles per task.
+- **The output is identical:** batched conversion gives bit-identical tiles.
+
+### Stitching cost grows faster than section size
+
+Each section was stitched once at upstream's allocation (6 CPUs, 128 GB):
+
+| Tiles | Raw GB | Wall (min) | Core-h | Peak RSS (GB) | Global optimisation's share of wall |
+|---|---|---|---|---|---|
+| 266 | 0.37 | 2.0 | 0.20 | 2.6 | 26% |
+| 336 | 0.46 | 2.6 | 0.26 | 2.8 | 34% |
+| 414 | 0.57 | 3.9 | 0.39 | 3.8 | 51% |
+| 500 | 0.69 | 3.8 | 0.38 | 3.4 | 42% |
+| 588 | 0.81 | 5.9 | 0.59 | 4.4 | 62% |
+| 690 | 0.95 | 7.9 | 0.79 | 6.2 | 63% |
+| 800 | 1.11 | 11.4 | 1.14 | 8.6 | 68% |
+| 910 | 1.26 | 13.7 | 1.37 | 9.8 | 72% |
+| 1,053 | 1.46 | 16.5 | 1.65 | 11.9 | 74% |
+| 1,218 | 1.68 | 24.7 | 2.47 | 11.4 | 79% |
+| 1,364 | 1.89 | 32.6 | 3.26 | 13.3 | 82% |
+
+- **Stitch core-h grows as raw bytes^1.72** (R² 0.98 on log scales; every section within 24% of the fit).
+- **Most stages grow linearly:** BigStitcher's resave to HDF5, its pairwise shifts and fusion all grow in proportion to the data.
+- **The global optimisation grows as about the 2.4th power, and dominates large sections.** It drops bad links one at a time and re-optimises after each, so its time also depends on how good the alignment is.
+- **So no single core-h per TB describes stitching.** The whole-brain figure sums the fit over every section's real size; most JKAW216 sections have 900–1,300 tiles.
+- **A per-TB rate carries over only to data with similar tiles.** The optimisation's cost follows the number of tiles, not bytes, so a brain with larger tiles has fewer per TB, and stitches more cheaply per TB.
+
+### Upstream's stitch allocation is far bigger than it needs
+
+Peak memory was 2.6–13.3 GB against a 128 GB request, and BigStitcher kept 1.7–3.7 of its 6 CPUs
+busy. One 1,053-tile section, stitched twice at each thread count, all with 48 GB:
+
+| Threads | CPUs allocated | Wall (min) | Core-h | CPUs busy | Peak RSS (GB) |
+|---|---|---|---|---|---|
+| 1 | 2 | 34 | 1.15 | 1.6 | 15–16 |
+| **2** | **2** | **34** | **1.14** | 1.7 | 12–13 |
+| 4 | 4 | 22 | 1.46 | 2.7 | 8–9 |
+| 6 (upstream, 128 GB) | 6 | 16.5 | 1.65 | 3.3 | 11.9 |
+| 8 | 8 | 16 | 2.13 | 3.7 | 9–10 |
+| 16 | 16 | 15 | 4.1 | 5.2–5.9 | 9–11 |
+| 32 | 32 | 19 | 10.4 | 11.7 | 9–10 |
+
+- **The smallest allocation is the cheapest: 2 CPUs cost 31% fewer core-h than upstream's 6,** with turnaround going from 16.5 to 34 minutes. One thread gains nothing, because SLURM allocates 2 CPUs (one physical core) either way.
+- **Wall time stops improving at about 8 threads.** At 32 the stitch is slower and costs 9× as much.
+- **By stage:**
+  - resaving to HDF5 doesn't speed up at all; it is I/O-bound;
+  - fusion scales to about 4 threads;
+  - the global optimisation scales to about 8.
+- **How to get 2 CPUs:** on this partition SLURM allocates CPUs to cover the memory request (28 GB per CPU), so upstream's 128 GB forces 6 CPUs. Requesting ≤ 56 GB gives 2.
+- **Untested:** the largest section (1,364 tiles) should take about 70 minutes at 2 CPUs, inside the 2 h limit, but this hasn't been run.
+
+### Disk
+
+Peak scratch is about **4.5× the raw data**: converted tiles, BigStitcher's HDF5 copy and the
+fused stacks. Deleting the converted tiles (`-x`) brings that down to 3.8×. Both are inflated by
+the z misalignment below: the fused stacks are 2–4× deeper than the tiles, so with correct z
+placement they would be about a third of their size. The raw data is only read.
+
+### Caveats
+
+- **The alignment is poor.** Every section has tiles displaced in z: the fused stacks have 15–30 planes from 8-plane tiles. Final errors of 3–60 px are reported against about 20 px of tile overlap. That's with upstream's stitching parameters, and is upstream's problem to fix. It also affects cost: the global optimisation's time depends on how many bad links it drops, so the 1.72 exponent holds for these parameters.
+- **Stitching isn't deterministic.** Identical inputs gave slightly different fused sizes and errors. Stitch time varied by about ±6% between identical runs, and up to 13% at high thread counts.
+- **One brain, one cluster.** The per-TB rates depend on tile size, section size, tissue content and the partition's memory-per-CPU rule.
+
+### Proposed upstream changes
+
+Changes are proposed to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing), the pipeline this fork profiles.
+- **Cost fixes, the three in the summary table:**
+  - have the stitch exit when the macro ends (Fiji `-batch`, not `-macro`);
+  - convert many tiles per task, in one Python process;
+  - request ≤ 56 GB for the stitch.
+- **Bug fixes found along the way** (listed in `CLAUDE.md`):
+  - a header row in `tilePositions.csv` silently shifted every tile's position;
+  - sections over about 1,000 tiles were never converted, because `sbatch` refuses the long `--array` list. Their stitches then ran with no dependency, on an empty directory;
+  - ScanImage stacks saved with frame averaging were read as 2 timepoints.
+- **Options:** read-only raw data (`-t`) and the real pixel size (`-r`).
 
 ## Tutorial
 
@@ -141,7 +228,7 @@ from its output: `ok`, `no_output`, `oversized` (fused image much larger than th
 ### 5. Summarise
 
 ```bash
-pixi run python profiling/summarise.py --run JKAW216=ladder/prof --run delaune=prof_brain \
+pixi run python profiling/summarise.py --run JKAW216=ladder/prof --run JKAW216=wp4/prof \
     --section-sizes JKAW216=jkaw_sections.csv --outdir summary/
 ```
 
@@ -164,15 +251,9 @@ pixi run python profiling/summarise.py --run JKAW216=ladder/prof --run delaune=p
   what an allocation costs. CPU actually used is reported beside it.
 - **Upstream's stitches sat idle until their 2-hour timeout.** Fiji's `-macro` doesn't exit when the
   macro ends. In past upstream runs this cost about 12 core-h per section whatever the data.
-  `fiji_java21.sh` uses `-batch` instead, so the figures here leave that out.
-- **The stitching is poor on both brains, with upstream's parameters.** On `delaune`, 7 of 20
-  sections failed (5 crashed in fusion, 2 produced huge, wrong images), and even the good ones have
-  tiles hundreds of pixels from their stage positions. Most of each section is background, and the
-  tiles overlap by only 7%. On JKAW216, every section has tiles displaced in z (`z_spread`), which
-  makes fused stacks 2–4× deeper than the tiles. Costs are reported anyway; the alignment is a
-  separate, upstream problem.
-- **Stitching isn't deterministic.** Identical inputs gave slightly different fused sizes and
-  errors. Compare runs by their measures, never byte for byte. Stitch time varied by about ±6%.
+  `fiji_java21.sh` uses `-batch` instead, so the measured figures leave that out.
+- **Compare stitches by their measures, never byte for byte:** stitching isn't deterministic (see
+  "Caveats").
 - **ScanImage frame averaging** (e.g. JKAW216) makes bioio read 8-plane stacks as 2 timepoints of 4
   planes. The converter detects and fixes this.
 - **The profiling records leave out SLURM job start-up** (15–20 s per job here). Use
@@ -183,8 +264,6 @@ pixi run python profiling/summarise.py --run JKAW216=ladder/prof --run delaune=p
 - **JKAW216**: a mouse brain imaged with BakingTray/ScanImage (auto-ROI tiling), 305 sections of
   260–1,364 tiles, each 290 × 290 px × 8 planes at 0.98 µm/px, one channel. Crick storage
   (`proj-lm-kohlj`), read-only.
-- **`delaune_220501_hml_old_young_female_male`**: 262 sections of 525 tiles (a full 21 × 25 grid,
-  mostly background), each 854 × 854 px × 5 planes × 2 channels at 0.999 µm/px. Crick storage.
 - **`input-test/`, `output-test/`**: two small sections from upstream, to check the pipeline runs.
 
 ## Files
