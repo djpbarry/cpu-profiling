@@ -783,6 +783,7 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
 - **Not recorded yet:** the number of links kept after filtering. Possibly readable from the dataset XML; worth adding to `z_offsets.py` if the sweep shows the filter matters.
 
 **Still open:**
+- **Run the stitching parameter sweep** (paused 2026-12-11 after building and local tests). The commands, analysis plan and option-name caveat are in "Stitching parameter sweep" above. After it runs, check each variant's stitch log to confirm Fiji used its options.
 - **WP6 follow-ups** (sweep done 2026-12-10; results in "WP6 sweep results" above):
   - ~~Get the true allocation from sacct~~ **Done 2026-12-10** (see "True allocation, from sacct" in the results).
     - That harvest first showed loop_128's two full tasks as `upstream`. Fixed in `harvest_sacct.py`: the profiled mark is the log's last line, and only stitch logs were searched past the first 256 KB, while a 128-tile loop task logs 263 KB. Now any log longer than that is searched in full.
