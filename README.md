@@ -24,15 +24,17 @@ opt-in options that should also go upstream (listed in `CLAUDE.md`).
 > BigStitcher 3.0.8 under Java 21, with upstream's stitching parameters. Measured in December 2026
 > on 11 whole sections spanning the brain's range of sizes, plus sweeps of threads and tiles per
 > task. Costs depend on tile size, section size and image content, so treat these as one data
-> point and measure your own (steps 3–5). The stitching ran, but its alignment is poor (see
-> "Caveats"): the costs are real, but the fused images aren't good.
+> point and measure your own (steps 3–5). Some tile placements look implausible (see "Caveats"):
+> the costs are real, but the alignment needs checking.
 
 ![Stitching cost against threads, section size and tiles](docs/cpu_intensity.png)
 
 ### Summary
 
 **Stitching JKAW216 as upstream runs it would cost about 11,000 core-hours. Three changes bring that
-to about 570, roughly 20× less, without changing the stitched output.**
+to about 570, roughly 20× less.** None of them should change the stitched output beyond BigStitcher's
+run-to-run variation: batched conversion gives bit-identical tiles, and the stitch exiting runs the same macro.
+The 2-CPU stitch's output hasn't been compared with the 6-CPU one.
 
 | Configuration | Conversion | Stitching | Total core-h | Core-h per TB raw |
 |---|---|---|---|---|
@@ -126,7 +128,7 @@ size. The raw data is only read.
 
 ### Caveats
 
-- **Some tile placements are implausible.** The fused stacks have 15–30 planes from 8-plane tiles. Depth alone doesn't mean a poor stitch, because a tile can genuinely sit at a different depth from its neighbours. So `profiling/z_offsets.py` measured where each tile was placed relative to its stage position, in all 11 ladder sections:
+- **Some tile placements are implausible.** The fused stacks have 15–30 planes from 8-plane tiles. Depth alone doesn't mean a poor stitch, because a tile can genuinely sit at a different depth from its neighbours. So `profiling/z_offsets.py` read each tile's z offset from BigStitcher's stitching transform (the shift from its stage position), relative to the section's median offset, in all 11 ladder sections:
   - **Most neighbours agree.** Neighbouring tiles' z offsets differ by a median of 0.02–0.4 planes.
   - **The extra depth comes from two sources:**
     - a smooth gradient across the section, of up to 16 planes, whose direction changes between nearby sections;
@@ -284,6 +286,7 @@ pixi run python profiling/summarise.py --run JKAW216=ladder/prof --run JKAW216=w
 | `run_bigstitcher.sh`, `Run_BigStitcher.ijm` | stitching in Fiji/BigStitcher |
 | `profiling/wrap.py` | records one step's time, CPU, memory, I/O and data sizes |
 | `profiling/stitch_setup.py`, `stitch_check.py` | times BigStitcher's stages; records what a stitch produced |
+| `profiling/z_offsets.py` | where BigStitcher placed each tile in z, from the dataset XMLs |
 | `profiling/collect_steps.py` | merges a profiling directory and assigns each step a status |
 | `profiling/summarise.py` | core-h per TB, storage and fits; draws the figure |
 | `profiling/harvest_sacct.py` | the same accounting for past jobs, from `sacct` |

@@ -62,6 +62,7 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
      - choose the value: 48 GB was tested (heap 36 GB);
      - check the largest JKAW216 section (0120, 1,364 tiles; about 70 min expected) fits the 119-min timeout at 2 CPUs;
      - check a `delaune` section, whose stitch peaked at 21–24 GB RSS (6 CPUs) and has 4× the bytes per tile;
+     - compare the WP4 outputs at 2 and 6 CPUs (fused size, `depth_ratio`, avg error, `z_offsets.py`) against the run-to-run variation, since the README now says this hasn't been done;
      - say it depends on nemo's `MaxMemPerCPU`; on another cluster, set `--cpus-per-task=2` as well.
 
 Changes 1–5 keep upstream's behaviour when not triggered: no header, no averaging, no `-t`, no `-r`, and the same set of array tasks, now written as ranges. Change 6 is inert without `-k`; whether upstream should make it the default is part of the proposal. Change 7 deliberately changes upstream's default: the stitch's output shouldn't change, only its allocation and turnaround.
