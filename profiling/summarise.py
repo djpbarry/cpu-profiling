@@ -163,6 +163,7 @@ def load_run(dataset, profile_dir):
             oc = outcome.get(s["slurm_job_id"], {})
             rec["stitches"].append(dict(
                 row=s, status=s.get("status", ""), threads=info.get("stitch_threads", ""),
+                variant=info.get("stitch_variant", ""),
                 ij_threads=info.get("ij_threads", ""), alloc=num(s["alloc_cpus"]),
                 wall=num(s["wall_s"]), cpu=num(s["user_s"]) + num(s["sys_s"]),
                 rss_gb=num(s["max_rss_mb"]) / 1024, out=num(s["output_bytes"]),
@@ -171,10 +172,18 @@ def load_run(dataset, profile_dir):
     return sections
 
 
+def is_upstream_params(st):
+    """Upstream's stitching parameters: no variant, or the labelled 'baseline'."""
+    return st.get("variant", "") in ("", "baseline")
+
+
 def stitch_config(st):
+    parts = []
     if st["threads"]:
-        return "{} threads".format(st["threads"])
-    return "upstream allocation"
+        parts.append("{} threads".format(st["threads"]))
+    if not is_upstream_params(st):
+        parts.append("variant " + st["variant"])
+    return ", ".join(parts) or "upstream allocation"
 
 
 def summarise(all_sections, sizes):
@@ -185,6 +194,8 @@ def summarise(all_sections, sizes):
         counted = [s for s in rec["stitches"] if s["status"] in COUNTED_STITCH]
         if not counted or not rec["raw"]:
             continue
+        # A parameter variant can change the fused size: prefer upstream's parameters.
+        counted = [s for s in counted if is_upstream_params(s)] or counted
         st = counted[-1]
         fused = st["fused"] if not math.isnan(st["fused"]) else math.nan
         peak = rec["converted"] + st["out"]
@@ -408,7 +419,8 @@ def plot(summary, all_sections, path):
     for ds in sorted({rec["dataset"] for rec in all_sections}):
         pts = [(rec["raw"] / 1e9, rec["tiles"], st["wall"] * st["alloc"] / 3600)
                for rec in all_sections if rec["dataset"] == ds and rec["raw"]
-               for st in rec["stitches"] if st["status"] in COUNTED_STITCH and not st["threads"]]
+               for st in rec["stitches"]
+               if st["status"] in COUNTED_STITCH and not st["threads"] and is_upstream_params(st)]
         if not pts:
             continue
         line, = ax2.plot([p[0] for p in pts], [p[2] for p in pts], "o", label=ds)

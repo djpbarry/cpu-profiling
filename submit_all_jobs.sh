@@ -21,6 +21,8 @@ usage() {
     echo "  -u  Stitch threads (optional; fork only, WP4): --cpus-per-task=N, and Java/Fiji"
     echo "      limited to N processors. Default: upstream's allocation and Java's own count."
     echo "  -g  Stitch memory (optional; fork only, WP4), e.g. 32G. Default: upstream's 128G."
+    echo "  -P  Stitch parameter variant (optional; fork only, needs -p): a name from"
+    echo "      profiling/stitch_variants.txt. Default: Run_BigStitcher.ijm's parameters."
     exit 1
 }
 
@@ -59,8 +61,9 @@ TILES_PER_TASK=""
 CONVERT_MODE=""
 STITCH_THREADS=""
 STITCH_MEM=""
+STITCH_VARIANT=""
 
-while getopts "i:c:s:j:l:f:n:xp:t:r:k:m:u:g:" opt; do
+while getopts "i:c:s:j:l:f:n:xp:t:r:k:m:u:g:P:" opt; do
     case $opt in
         i) INPUT_BASE_DIR="$OPTARG" ;;
         c) CONVERTED_BASE_DIR="$OPTARG" ;;
@@ -77,6 +80,7 @@ while getopts "i:c:s:j:l:f:n:xp:t:r:k:m:u:g:" opt; do
         m) CONVERT_MODE="$OPTARG" ;;
         u) STITCH_THREADS="$OPTARG" ;;
         g) STITCH_MEM="$OPTARG" ;;
+        P) STITCH_VARIANT="$OPTARG" ;;
         *) usage ;;
     esac
 done
@@ -150,6 +154,22 @@ fi
 if [ -z "$INPUT_BASE_DIR" ] || [ -z "$CONVERTED_BASE_DIR" ] || [ -z "$STITCHED_BASE_DIR" ] || [ -z "$FIJI_PATH" ]; then
     echo "Error: -i, -c, -s and -j are required"
     usage
+fi
+
+# Fork (-P, parameter sweep): a named variant of the stitching parameters, applied by
+# profiling/stitch_setup.py to the timed macro, so it needs profiling. Checked here
+# against Run_BigStitcher.ijm before anything is submitted. Without -P nothing changes.
+if [ -n "$STITCH_VARIANT" ]; then
+    if [ -z "$PROFILE_DIR" ]; then
+        echo "Error: -P (stitch variant) needs -p (profiling directory)"
+        exit 1
+    fi
+    if ! [[ "$STITCH_VARIANT" =~ ^[A-Za-z0-9_-]+$ ]]; then
+        echo "Error: -P must be a variant name from profiling/stitch_variants.txt (got '$STITCH_VARIANT')"
+        exit 1
+    fi
+    python3 ./profiling/stitch_setup.py --check --variant "$STITCH_VARIANT" --macro ./Run_BigStitcher.ijm || exit 1
+    stitch_export+=",STITCH_VARIANT=$STITCH_VARIANT"
 fi
 
 # Profiling (fork): pass PROFILE_DIR to every step job. Without -p this stays

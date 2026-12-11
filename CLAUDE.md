@@ -77,6 +77,9 @@ Changes 1–5 keep upstream's behaviour when not triggered: no header, no averag
   - `submit_all_jobs.sh -k`/`-m`;
   - `ome_convert.sh`: `TILES_PER_TASK`/`CONVERT_MODE`;
   - `convert_brainsaw_tiffs.py --tile`.
+- Parameter sweep (2026-12-11), inert without `-P`; see "Stitching parameter sweep" below:
+  - `submit_all_jobs.sh -P <variant>`: needs `-p`; checked against the macro at submission; adds `STITCH_VARIANT` to the stitch's `--export` list only;
+  - `run_bigstitcher.sh`: inside the `PROFILE_DIR` block, exits 1 without running Fiji if `STITCH_VARIANT` is set but the variant couldn't be applied.
 - Not instrumented: the optional cleanup job (an inline `--wrap` in `submit_all_jobs.sh`), and positions jobs skipped because `tilePositions.csv` already exists.
 
 **Details of the parent-repo changes 3 and 4 (the bug fixes 1 and 2 are described where they were found):**
@@ -717,6 +720,67 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
 - **Noise:** repeats agree within 1–3%, except N = 2 (7%) and N = 16 (13%). `define_resave` was about 10% slower than the ladder's (195 against 177 s), probably from 12 stitches reading the same tiles at once.
 - **Whole JKAW216 brain at 2 CPUs:** scaling the brain-weighted 468 core-h by 1.14 / 1.65 gives about **320 core-h** (about 830 core-h/TB), assuming the saving holds across section sizes. That isn't measured: `optimize`'s share grows with size, and it scales better than the other stages, so the saving may be smaller on big sections. The largest section (0120) would take roughly 1955 s × 2.1 ≈ 70 min at 2 CPUs, inside the 119-min timeout.
 - **Now parent-repo change 7** (2-CPU stitch; Dave, 2026-12-10): request `--mem` ≤ 56 GB for the stitch instead of 128 GB. See the list at the top of "Profiling fork" for what to check before proposing it.
+
+**Stitching parameter sweep (written 2026-12-11, not yet run).** Do upstream's stitching parameters set the stitch's cost per TB? `optimize` is 26–82% of stitch time and the only superlinear stage (about bytes^2.4). It drops bad links one at a time and re-optimises after each, and upstream filters links only by `min_r=0.2` (the shift limits are passed as 0, i.e. off). So the parameters plausibly change both the cost and the 1.72 exponent.
+- **Mechanism:**
+  - `profiling/stitch_variants.txt` defines named variants as changes to `Run_BigStitcher.ijm`'s run() options: `key=value`, `+flag@stage` and `-flag`.
+  - `submit_all_jobs.sh -P <name>` passes the name as `STITCH_VARIANT`. A name, not the option strings, because SLURM's `--export` list is comma-separated and the strings contain spaces and brackets.
+  - `stitch_setup.py` applies the variant to the original macro, then generates the timed macro from it, checking it against the variant. It records `stitch_variant` and `stitch_variant_spec` in the run info. `Run_BigStitcher.ijm` itself is never edited.
+- **Never silently upstream:**
+  - every change must apply exactly as written (a key must occur exactly once in the run() lines, a flag must be absent before `+` or present once before `-`), or `apply_variant` raises;
+  - `submit_all_jobs.sh` runs `stitch_setup.py --check` before submitting anything, and prints the changed lines;
+  - in the job, `run_bigstitcher.sh` refuses to run Fiji if the variant didn't apply, rather than falling back to the original macro under the variant's name.
+- **Option strings,** read from the jars in the Fiji "Latest" install (2026-12-11):
+  - the filter dialog (BigStitcher-3.0.8, `SimpleRemoveLinkPopup`): `filter_by_link_quality` with `min_r`/`max_r`; `filter_by_shift_in_each_dimension` with `max_shift_in_x/y/z`; `filter_by_total_shift_magnitude` with `max_displacement`;
+  - the optimisation strategies (multiview-reconstruction-9.0.11, `GlobalOptimizationParameters`): `One-Round`, `One-Round with iterative dropping of bad links`, `Two-Round using metadata to align unconnected Tiles` (lower-case "metadata"), and upstream's `Two-Round using Metadata to align unconnected Tiles and iterative dropping of bad links`.
+  - Not yet confirmed with Fiji's macro recorder; a mismatch would probably show as Fiji ignoring the option, so check each variant's stitch log.
+- **Variants** (one change each from upstream):
+
+  | Variant | Change |
+  |---|---|
+  | `baseline` | none (a labelled upstream run) |
+  | `opt-nodrop` | Two-Round with metadata, no iterative dropping |
+  | `opt-oneround` | One-Round with iterative dropping |
+  | `filter-r50` | `min_r=0.5` |
+  | `filter-shift` | shift limit on: ±10 in x/y (half the ~20 px overlap), ±2 in z |
+  | `pairwise-full` | pairwise shifts without 2× downsampling |
+
+  Shift limits are in BigStitcher's global units: with `-r 0.98` and z at 1.0 µm, about 1 px in x/y and 1 plane in z.
+- **`summarise.py`:**
+  - a variant gets its own config (`variant <name>`, plus threads if set);
+  - `baseline` counts as upstream's parameters and pools with the ladder;
+  - variants are left out of the upstream size fit in the figure;
+  - storage prefers a stitch with upstream's parameters. Output on the existing ladder and WP4 data is byte-identical to before.
+- **Tested locally (2026-12-11):**
+  - every variant applies to the real `Run_BigStitcher.ijm`, changes one run() line, and passes `timed_macro`'s check;
+  - 9 malformed changes are refused;
+  - a job-style run records the variant in the run info;
+  - stub shell tests: without `-P` the `sbatch` calls match `HEAD`; `-P` without `-p`, an unknown variant and a bad name are refused before any submission; `-P` reaches only the stitch's `--export` list; a variant that fails in the job exits 1 without calling Fiji.
+- **Design:**
+  - three sizes, so the exponent can be compared: 0260 (266 tiles, `-n 261`), 0223 (690, `-n 224`) and 0150 (1,218, `-n 151`);
+  - `-r 0.98`, batch `-k 32`, upstream's 6 CPUs, so `baseline` lines up with the ladder;
+  - convert once into `sweep/conv` and stitch each variant into its own `-s`, as in WP4;
+  - **never `-x`**, because the first finished stitch's cleanup would delete the shared tiles.
+  - The phase-2 stitches run together, so compare variants with `baseline` from phase 2 (same contention). Phase 1's `baseline` against phase 2's shows the noise.
+- **Commands** (repo root, after `git pull`):
+  ```
+  J=/nemo/stp/lm/working/barryd/hpc/fiji-latest-20261123/Fiji/fiji-java21.sh
+  I=/nemo/project/proj-lm-kohlj/working/brainsaw_data/JKAW216/rawData
+  # Phase 1: convert the three sections once, plus a baseline stitch.
+  bash ./submit_all_jobs.sh -i $I -t ./positions_jk -j $J -r 0.98 -k 32 -m batch -n 261,224,151 \
+    -c ./sweep/conv -s ./sweep/st_baseline1 -p ./sweep/prof -P baseline
+  # Phase 2, once phase 1's conversions have finished (conversion is then skipped):
+  for v in baseline opt-nodrop opt-oneround filter-r50 filter-shift pairwise-full; do
+    bash ./submit_all_jobs.sh -i $I -t ./positions_jk -j $J -r 0.98 -k 32 -m batch -n 261,224,151 \
+      -c ./sweep/conv -s ./sweep/st_${v}2 -p ./sweep/prof -P $v
+  done
+  ```
+- **Expected cost:** about 3.5 core-h per variant over the three sections, so about 28 core-h for 8 sets, plus about 1 core-h of conversion.
+- **Analysis, per variant and section:**
+  - cost: wall, core-h, stage times (`optimize` above all), and the exponent across the three sizes;
+  - quality: avg error, `depth_ratio`, `bbox_ratio` (in `outcome.csv`), and `z_offsets.py` on each `sweep/st_*` directory: neighbour differences in z and x/y.
+  - A cheaper variant only counts as a saving if its placements are no worse.
+- **Not recorded yet:** the number of links kept after filtering. Possibly readable from the dataset XML; worth adding to `z_offsets.py` if the sweep shows the filter matters.
 
 **Still open:**
 - **WP6 follow-ups** (sweep done 2026-12-10; results in "WP6 sweep results" above):

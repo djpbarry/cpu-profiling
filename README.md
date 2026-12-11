@@ -201,6 +201,7 @@ It is resumable: rerunning skips stitched sections and converted tiles.
 | `-r 0.98` | XY pixel size in µm (default 1.0); take it from the acquisition recipe |
 | `-k 32` `-m batch` | convert 32 tiles per task in one Python process (`-m loop`: one process per tile) |
 | `-u 8` `-g 48G` | stitch with 8 threads and 48 GB, instead of upstream's 128 GB |
+| `-P NAME` | stitch with a named parameter variant from `profiling/stitch_variants.txt` (needs `-p`) |
 
 Example, for a read-only brain, profiled, with batched conversion:
 
@@ -285,7 +286,8 @@ pixi run python profiling/summarise.py --run JKAW216=ladder/prof --run JKAW216=w
 | `ome_convert.sh`, `convert_brainsaw_tiffs.py` | conversion: adds OME metadata to each raw tile |
 | `run_bigstitcher.sh`, `Run_BigStitcher.ijm` | stitching in Fiji/BigStitcher |
 | `profiling/wrap.py` | records one step's time, CPU, memory, I/O and data sizes |
-| `profiling/stitch_setup.py`, `stitch_check.py` | times BigStitcher's stages; records what a stitch produced |
+| `profiling/stitch_setup.py`, `stitch_check.py` | times BigStitcher's stages and applies `-P` variants; records what a stitch produced |
+| `profiling/stitch_variants.txt` | named stitching-parameter variants for `-P` |
 | `profiling/z_offsets.py` | where BigStitcher placed each tile in z, from the dataset XMLs |
 | `profiling/collect_steps.py` | merges a profiling directory and assigns each step a status |
 | `profiling/summarise.py` | core-h per TB, storage and fits; draws the figure |

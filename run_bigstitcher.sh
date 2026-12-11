@@ -23,6 +23,12 @@ macro=./Run_BigStitcher.ijm
 if [ -n "$PROFILE_DIR" ]; then
     timed=$(python3 ./profiling/stitch_setup.py --profile-dir "$PROFILE_DIR" \
         --section "$(basename "$INPUT_DIR")" --macro "$macro" --fiji "$FIJI_PATH") && macro="$timed"
+    # Fork (submit_all_jobs.sh -P): a parameter variant must never fall back to the
+    # original macro, which would record upstream's parameters under the variant's name.
+    if [ -n "$STITCH_VARIANT" ] && [ "$macro" = ./Run_BigStitcher.ijm ]; then
+        echo "Error: stitch variant '$STITCH_VARIANT' couldn't be applied; not stitching" >&2
+        exit 1
+    fi
 fi
 
 "${profile[@]}" timeout 119m "$FIJI_PATH" --headless -macro "$macro" "$INPUT_DIR,$OUTPUT_DIR"

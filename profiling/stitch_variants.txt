@@ -1,0 +1,39 @@
+# Named BigStitcher parameter variants, for submit_all_jobs.sh -P <name> (profiling only).
+#
+# profiling/stitch_setup.py applies a variant to Run_BigStitcher.ijm when it generates the
+# timed macro, and records its name and changes in the stitch's run info. The original macro
+# is never edited, and without -P nothing here is used.
+#
+# One variant per line:   name: change; change; ...
+#   key=value     replace an existing option's value. The key must occur exactly once in the
+#                 macro's run() calls. Values containing spaces need [brackets], as in Fiji.
+#   +flag@stage   add a checkbox option to one stage's run() call. Stages: define_resave,
+#                 pairwise_shifts, filter, optimize, fusion.
+#   -flag         remove a checkbox option, which must occur exactly once.
+# Check a variant without submitting anything:
+#   python3 profiling/stitch_setup.py --check --variant <name> --macro ./Run_BigStitcher.ijm
+#
+# Option strings were read from BigStitcher-3.0.8 and multiview-reconstruction-9.0.11
+# (Fiji "Latest", 2026-12-11): the filter dialog (SimpleRemoveLinkPopup) and the global
+# optimisation strategies (GlobalOptimizationParameters).
+#
+# Shift limits are in BigStitcher's global units. With -r 0.98 and z left at 1.0 µm, x/y
+# units are about 1 px and z units about 1 plane. JKAW216's tiles overlap by about 20 px.
+
+# Upstream's parameters, unchanged: a labelled reference for a sweep.
+baseline:
+
+# Global optimisation without iteratively dropping bad links (and re-optimising after each).
+opt-nodrop: global_optimization_strategy=[Two-Round using metadata to align unconnected Tiles]
+
+# One round only: unconnected tiles aren't placed by metadata in a second round.
+opt-oneround: global_optimization_strategy=[One-Round with iterative dropping of bad links]
+
+# Stricter link quality: keep only links with correlation r >= 0.5 (upstream 0.2).
+filter-r50: min_r=0.5
+
+# Reject links that shift a tile by more than about half the overlap in x/y, or 2 planes in z.
+filter-shift: +filter_by_shift_in_each_dimension@filter; max_shift_in_x=10; max_shift_in_y=10; max_shift_in_z=2
+
+# Pairwise shifts at full resolution (upstream downsamples 2x in x, y and z).
+pairwise-full: downsample_in_x=1; downsample_in_y=1; downsample_in_z=1
