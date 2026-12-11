@@ -429,6 +429,7 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
   - final avg errors of 27–61 px against about 20 px of overlap;
   - fused depth **17–26 planes from 8-plane stacks**, so tiles were displaced in z by up to about 18 planes (phase correlation in z on 8 planes at 2× downsampling).
   - `bbox_ratio` (x/y only) is 1.06–1.09 and so doesn't catch it. Now caught by `depth_ratio` / `z_spread` (2026-12-10; see WP3). Still to do: compare with StitchIt's reference stitch.
+  - **Revised 2026-12-11:** depth measures extent, not quality. See "Z offsets per tile".
 
 **WP6: tiles per conversion task (written 2026-12-09, swept on the HPC 2026-12-10; results below).** This measures how much of conversion's 48–141 s per tile is overhead rather than conversion. It's an opt-in experiment, not a parent-repo change, unless the results justify proposing one.
 
@@ -596,6 +597,35 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   - The z spread didn't improve.
   - With one run each, and `optimize` depending on which links get dropped, this can't separate a pixel-size effect from run-to-run variation. Identical stitches varied ±6% in WP6, but that was on the smallest section.
 
+**Z offsets per tile (`profiling/z_offsets.py`, 2026-12-11).** Dave questioned the README's caveat that `z_spread` means poor alignment: a tile can genuinely sit at a different depth.
+- **What the script does:** it reads dataset XMLs and takes each tile's z offset as its `Stitching Transform` z translation, in planes, relative to the section median. It reports per section:
+  - the spread of offsets;
+  - a plane fitted against stage x/y (slopes in planes per tile step, R², residual SD);
+  - offset differences between direct neighbours (not diagonal ones).
+- **Run** locally over Z:, read-only, on the 11 `ladder/stitched` XMLs. With `--out`/`--tiles` it writes per-section and per-tile CSVs. Standard library only. Usage:
+  ```
+  python3 profiling/z_offsets.py ladder/stitched --out z.csv --tiles z_tiles.csv
+  ```
+- **Neighbours mostly agree:** their z offsets differ by a median 0.02–0.4 planes. The 95th percentile is 2–7 planes.
+- **Pairs that differ by a large amount:**
+  - ≥ half a stack (4 planes): 3.5–11% of pairs in the 7 sections of ≥ 588 tiles; 0.3–2.3% in the 4 smaller ones.
+  - ≥ a whole stack: up to 4% (0201). No real match can produce that, because the two stacks would share no depth.
+- **Absolute offsets:**
+  - median |offset| 0.05–4.4 planes;
+  - range 6–23 planes, set by a few tiles: the 5–95% range is 2.5–14 planes;
+  - at most 4% of tiles sit a whole stack or more from the median.
+- **Large-scale gradient:**
+  - a fitted plane explains up to 70% of the variance (0150, 0214), and the tilt across a section is up to 16 planes;
+  - but the direction flips between nearby sections (0201 −0.22 planes per step in y, 0214 +0.42), so a fixed instrument tilt is unlikely;
+  - a global optimisation over many slightly noisy links can also produce smooth drift. Unresolved.
+- **x/y, from the same tile CSV** (scratch script, not committed): neighbouring tiles were moved relative to each other by a median 9–17 px. 43–73% of pairs moved more than 10 px, and the 95th percentile was 29–258 px, against about 20 px of overlap (tile step 269.8 px).
+- **So:**
+  - `depth_ratio`/`z_spread` measure extent, not quality;
+  - the defensible claim is that a minority of placements are implausible, in z and especially in x/y.
+  - The README caveat was reworded to say this.
+  - `z_spread` is unchanged in `collect_steps.py`; a neighbour-based measure would make a better flag if this is ever revisited.
+  - **Not yet confirmed visually.** All of this comes from the transforms. Look at the fused stacks at the seams of the outlying tiles: which tiles are outliers is in the `--tiles` CSV. That would show whether they're really misplaced, and whether the smooth gradient is real.
+
 **WP7 and WP9: `profiling/summarise.py` (written 2026-12-10).** Standard library only, so it runs under the nodes' `python3` as well as pixi.
 - **Usage:** `python3 profiling/summarise.py --run DATASET=PROFILE_DIR [--run ...] [--section-sizes DATASET=CSV] --outdir DIR`, after `collect_steps.py` on each directory. `--section-sizes` takes a CSV with `section,raw_bytes` for a whole brain, such as the JKAW216 tile count; that table lives in the scratchpad, so recreate it with the same `os.scandir` loop if needed.
 - **`cpu_intensity_summary.csv`:** one row per (dataset, task family, config), with config being the conversion mode and K, or stitch threads.
@@ -623,7 +653,7 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
     - **`optimize` follows tiles (links), and superlinearly:** `delaune` 245–421 s at 525 tiles, close to JKAW216 0232's 219 s at 588 tiles.
     - JKAW216's 290² × 8 tiles are 10× smaller than `delaune`'s 854² × 10 (2 channels), so a TB holds about 10× more tiles, and `optimize` dominates.
     - **For the demand model:** a per-TB rate carries over only between datasets with similar tile size and section size. A two-term model would generalise: bytes × a resave/fusion rate, plus a function of tile count for `optimize`. It can be fitted from `stages.csv` across both datasets.
-  - **JKAW216's storage multiplier is inflated by `z_spread`:** its fused stacks have 28–30 planes from 8-plane tiles, uncompressed 16-bit. For 0120, the fused output is 5.9 GB against 1.9 GB raw. With correct z placement the fused output would be about a third of that. `delaune` (`depth_ratio` 1.2) gives the cleaner figure of 2.2×.
+  - **JKAW216's storage multiplier is inflated by `z_spread`:** its fused stacks have 28–30 planes from 8-plane tiles, uncompressed 16-bit. For 0120, the fused output is 5.9 GB against 1.9 GB raw. With every tile at one depth, the fused output would be about a third of that (see "Z offsets per tile" for how much of the depth is plausible). `delaune` (`depth_ratio` 1.2) gives the cleaner figure of 2.2×.
   - The `delaune` sections are all the same size (525 tiles), so they give no fit.
 
 **WP4: stitch threads and memory (written and run 2026-12-10; results below).** Inert without the new options.

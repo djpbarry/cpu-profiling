@@ -119,13 +119,21 @@ busy. One 1,053-tile section, stitched twice at each thread count, all with 48 G
 ### Disk
 
 Peak scratch is about **4.5× the raw data**: converted tiles, BigStitcher's HDF5 copy and the
-fused stacks. Deleting the converted tiles (`-x`) brings that down to 3.8×. Both are inflated by
-the z misalignment below: the fused stacks are 2–4× deeper than the tiles, so with correct z
-placement they would be about a third of their size. The raw data is only read.
+fused stacks. Deleting the converted tiles (`-x`) brings that down to 3.8×. Both include the fused stacks'
+extra depth: BigStitcher placed tiles at different depths (see Caveats), so the fused stacks are
+2–4× deeper than the tiles. With every tile at one depth they would be about a third of their
+size. The raw data is only read.
 
 ### Caveats
 
-- **The alignment is poor.** Every section has tiles displaced in z: the fused stacks have 15–30 planes from 8-plane tiles. Final errors of 3–60 px are reported against about 20 px of tile overlap. That's with upstream's stitching parameters, and is upstream's problem to fix. It also affects cost: the global optimisation's time depends on how many bad links it drops, so the 1.72 exponent holds for these parameters.
+- **Some tile placements are implausible.** The fused stacks have 15–30 planes from 8-plane tiles. Depth alone doesn't mean a poor stitch, because a tile can genuinely sit at a different depth from its neighbours. So `profiling/z_offsets.py` measured where each tile was placed relative to its stage position, in all 11 ladder sections:
+  - **Most neighbours agree.** Neighbouring tiles' z offsets differ by a median of 0.02–0.4 planes.
+  - **The extra depth comes from two sources:**
+    - a smooth gradient across the section, of up to 16 planes, whose direction changes between nearby sections;
+    - a minority of tiles. In the seven sections of 588 tiles or more, 3.5–11% of neighbouring pairs differ by half a stack or more, and up to 4% by a whole stack. A real match can't produce a whole-stack offset, because the two stacks would then share no depth.
+  - **In x/y:** neighbouring tiles were moved a median 9–17 px relative to each other, and the worst 5% by 29–258 px, against about 20 px of overlap.
+
+  These figures come from the transforms only. Confirming them needs a visual check of the fused stacks at the seams of the outlying tiles. These placements come from upstream's stitching parameters, and fixing them is upstream's job. They also affect cost: the global optimisation's time depends on how many bad links it drops, so the 1.72 exponent holds only for these parameters.
 - **Stitching isn't deterministic.** Identical inputs gave slightly different fused sizes and errors. Stitch time varied by about ±6% between identical runs, and up to 13% at high thread counts.
 - **One brain, one cluster.** The per-TB rates depend on tile size, section size, tissue content and the partition's memory-per-CPU rule.
 
