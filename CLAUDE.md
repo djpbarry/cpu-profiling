@@ -578,7 +578,7 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   - **stitch about 470 core-h** (488 by the linear fit; most sections are 900–1,300 tiles, where the two agree);
   - **conversion about 87 core-h** (batch K = 32, `wall_s`; sacct would add roughly 17 s × 2 CPUs per task, about 80 core-h);
   - **total about 1,440 core-h per TB raw at upstream's 6 CPUs**: about 1,210 stitch and 230 conversion.
-  - Upstream as it stands would need about **7,400 core-h for conversion alone** at one tile per task (sacct rate from WP6). On top of that comes the idle stitch time up to the 2 h timeout that the July harvest showed (about 12 core-h per stitch, about 3,700 core-h for 305 sections).
+  - Upstream as it stands would need about **7,400 core-h for conversion alone** at one tile per task (sacct rate from WP6). Its stitches, idling until the 2 h timeout as the July harvest showed, would cost about 12 core-h each, about 3,700 core-h for 305 sections. That replaces the measured 470 rather than adding to it, because each stitch runs to the timeout either way.
 - **The stitch's allocation is far bigger than it needs:**
   - peak RSS was 2.6–13.3 GB against the 128 GB request;
   - it used 1.7–3.7 of its 6 CPUs.
