@@ -178,7 +178,7 @@ An empty `exit_code` in `steps.csv` means the step is still running or was kille
 
 `steps.csv` columns:
 - identity: `section`, `step` (`positions`/`convert`/`stitch`), `slurm_job_id`, `array_job_id`, `array_task_id`, `node`
-- allocation: `alloc_cpus` (`SLURM_CPUS_PER_TASK`, else `SLURM_JOB_CPUS_PER_NODE`), `affinity_cpus` (CPUs the process may actually use; compare with `alloc_cpus` to see cgroup confinement), `req_mem_gb`
+- allocation: `alloc_cpus` (`SLURM_JOB_CPUS_PER_NODE`, the real allocation, else `SLURM_CPUS_PER_TASK`; the order was swapped for WP4, and no earlier job set `--cpus-per-task`), `affinity_cpus` (CPUs the process may actually use; compare with `alloc_cpus` to see cgroup confinement), `req_mem_gb`
 - time: `start_utc`, `end_utc`, `wall_s` (command only; excludes module loads and queueing), `user_s`, `sys_s` (whole command tree, from rusage)
 - memory: `max_rss_mb`, the largest single process in the tree, not a sum
 - I/O (deltas of `/proc/self/io`, whole tree): `fs_read_bytes`/`fs_write_bytes` (storage-level, often 0 on network filesystems), `io_rchar`/`io_wchar` (syscall-level)
@@ -209,7 +209,7 @@ An empty `exit_code` in `steps.csv` means the step is still running or was kille
 
 - First stitch attempts exited 0 with no output: the Fiji at `-j` had no working BigStitcher (an old `spim.fiji` plugin crashed with `VerifyError`; later, BigStitcher jars compiled for Java 21 couldn't load under Java 1.8). Fiji exits 0 even after macro errors, so only the presence of fused output shows success (WP3).
 
-**Fiji / Java on the nodes (`profiling/fiji_java21.sh`):** current BigStitcher (3.1.2, multiview-reconstruction 10.0.1, ImageJ 1.54p in the Fiji installed 2026-12-06) needs Java 21. The old `ImageJ-linux64` launcher can't start Java 9+, and the new `fiji-linux-x64` (Jaunch) needs glibc ≥ 2.34, which the `ncpu` nodes lack. `profiling/fiji_java21.sh` builds the java command `fiji-linux-x64` would (from Fiji's `config/jaunch/fiji.toml`, Linux x64, headless), loads `Java/21` itself (overriding `run_bigstitcher.sh`'s `Java/1.8`), and `exec`s java, so no upstream script changes. It takes the same `--headless -macro <file> <args>` arguments; finds Fiji from `FIJI_DIR` or the directory it's invoked from (so symlink it into `Fiji.app` and point `-j` at the symlink, since `FIJI_DIR` isn't in the jobs' `--export` list); heap is `FIJI_HEAP` or `-XX:MaxRAMPercentage=75` of the job's cgroup limit (Jaunch would use 75% of node RAM); `--dry-run` prints the command. `profiling/check_fiji.ijm` prints which class each BigStitcher command resolves to. This differs from upstream's environment (Java 8 + old launcher), so record which Fiji/BigStitcher version every profiling run used.
+**Fiji / Java on the nodes (`profiling/fiji_java21.sh`):** current BigStitcher needs Java 21 (the profiling install is Fiji "Latest": BigStitcher 3.0.8, multiview-reconstruction 9.0.11, ImageJ 2.18.0/1.54p; see "Working install" below). The old `ImageJ-linux64` launcher can't start Java 9+, and the new `fiji-linux-x64` (Jaunch) needs glibc ≥ 2.34, which the `ncpu` nodes lack. `profiling/fiji_java21.sh` builds the java command `fiji-linux-x64` would (from Fiji's `config/jaunch/fiji.toml`, Linux x64, headless), loads `Java/21` itself (overriding `run_bigstitcher.sh`'s `Java/1.8`), and `exec`s java, so no upstream script changes. It takes the same `--headless -macro <file> <args>` arguments; finds Fiji from `FIJI_DIR` or the directory it's invoked from (so symlink it into the Fiji directory, `Fiji/` for the Latest install, and point `-j` at the symlink, since `FIJI_DIR` isn't in the jobs' `--export` list); heap is `FIJI_HEAP` or `-XX:MaxRAMPercentage=75` of the job's cgroup limit (Jaunch would use 75% of node RAM); `--dry-run` prints the command. `profiling/check_fiji.ijm` prints which class each BigStitcher command resolves to. This differs from upstream's environment (Java 8 + old launcher), so record which Fiji/BigStitcher version every profiling run used.
 
 Confirmed on a node (2026-12-06): `fiji_java21.sh` starts Fiji (ImageJ 2.16.0/1.54p) under Java 21. `-batch` must not be put *in front of* `-macro` (ImageJ then treats `-macro` as the macro file name). Instead, `-macro` is replaced by `-batch`, so ImageJ exits when the macro ends (see "First successful stitch"). A `JavaScriptScriptLanguage` "Cannot create plugin" error at start-up is harmless (no JavaScript engine in Java 15+).
 
@@ -392,7 +392,6 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
 - **0120 and 0150 (about 1,200 tiles each) were never converted. This is an upstream `submit_all_jobs.sh` bug.**
   - Their job IDs go straight from positions to stitch (66195929→66195930, 66195931→66195932), with no conversion array in between.
   - `--array` is given a comma list of every index: about 5,800 characters for 1,200 tiles, against about 2,500 for `delaune`'s 525, which worked.
-  - `sbatch` presumably refused it. The error message was on Dave's terminal and hasn't been confirmed.
   - With `conv_job_id` empty, the script treats the section as "nothing to convert" and submits the stitch **with no dependency**. Both stitches ran immediately, logged `Invalide input path …/conv_jk/JKAW216-0120`, and exited 0. WP3 marked them `no_output` (`no dataset XML`).
   - Confirmed: `sbatch --test-only --array=$(seq -s, 0 1217)` gives `allocation failure: Pathname of a file, directory or other parameter too long`. Fixed by parent-repo change 5 (array ranges and the submission guard), and 0120/0150 were rerun with it (see below).
 - **0260 (266 tiles) worked end to end:**
@@ -488,14 +487,11 @@ So this download is also the Java-8 ("stable") distribution, which supports the 
   - about 28 s per task for a cold `pixi run python` and the imports on a fresh node;
   - about 5 s for each later, warm one in loop mode.
   - Per-tile CPU falls from 4.7 s to 0.12 s, and `io_rchar` from 51 to 12 MB (the environment, read again for each process).
-- **So conversion's cost is almost all start-up, and batch mode removes it:** 0.06 core-h at K = 128 against 4.08 at K = 1 by `wall_s`, about 70× less (78× by sacct; see below), with no loss of turnaround. Every batch run finished within 0.7 min of starting.
+- **So conversion's cost is almost all start-up, and batch mode removes it:** 0.06 core-h at K = 128 against 4.08 at K = 1 by `wall_s`, about 70× less (78× by sacct; see above), with no loss of turnaround. Every batch run finished within 0.7 min of starting.
   - Loop mode saves only the SLURM side (scheduling, the `--get-user-env` rebuild). Its gain over K = 1 stops at K ≈ 32, and at K = 128 each task is serial for over 10 min.
   - With batching, the stitch (about 0.22 core-h) becomes most of the section's cost; at K = 1 conversion was 95%.
 - **The first run's 141 s per tile was transient:** the same section and command, K = 1, took a median 30 s this time (113–164 s then). It wasn't the conversion, which is 0.1 s. It was start-up under different filesystem conditions, or the first use of the re-solved environment. Expect per-task overhead to vary between about 30 and 140 s.
-- **Whole JKAW216 brain** (about 300,000 tiles: 305 sections × about 980), scaled from these per-tile figures:
-  - conversion at K = 1: about 4,600 core-h allocated;
-  - batch with K = 128: about 70 core-h.
-  - Plus job start-up outside `wall_s`, which shrinks by the same factor as the task count.
+- **Whole JKAW216 brain:** see the sacct figures above (about 7,950 core-h at K = 1, about 100 batched at K = 128, for about 300,000 tiles). By `wall_s` alone, which leaves out job start-up, they'd be about 4,600 and 70. WP5 later counted 279,417 tiles, giving about 7,400 at K = 1.
 - **Stitch cost was reproducible:** 125–142 s wall and 255–266 s CPU across the 7 identical stitches, about ±6%. That's a noise floor for WP4/WP5. Their peak RSS varied more, from 1.9 to 2.7 GB.
 - **Stitch output isn't deterministic.** The 7 stitches had identical inputs, since conversion is bit-identical across modes, but gave two results:
   - k1, loop_8, loop_32, batch_32 and batch_128: 16 planes, about 4071 × 5240, avg error about 26.93 px, `depth_ratio` 2.0;
@@ -708,7 +704,7 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   ```
   The sweep's stitch job IDs: k1 66247207, loop_8 66247310, loop_32 66247313, loop_128 66247316, batch_8 66247319, batch_32 66247419, batch_128 66247422 (`--output wp6/st_<run>/JKAW216-0260-fused`). `-x` deletes the converted tiles, not the stitched output, so a backfill works after cleanup.
 - **⚠ Port the seven parent-repo changes** (header skip, `fix_scanimage_averaging`, `-t`, `-r`, array ranges and submission guard, batch conversion, 2-CPU stitch) to [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing). See the list at the top of "Profiling fork". None has been ported yet.
-- **Pixel size on JKAW216:** `prof_jk` used the 1.0 µm default (submitted before `-r` existed). The WP5 ladder reruns 0120, 0150 and 0260 with `-r 0.98`, which gives the comparison: cost (expected: no change) and alignment (expected: some change).
+- **Pixel size on JKAW216: compared (2026-12-10)** in "WP5 ladder results": avg error and `optimize` time improved in all three sections at 0.98 µm, z spread didn't. One run each, so not separable from run-to-run variation; a repeat pair would settle it if it ever matters.
 - **`-n` on JKAW216: `-n N` is section N−1** (`-n 121,151,261` gave 0120, 0150, 0260). Sections are numbered 0001–0305, so the offset isn't from numbering. It's because `submit_all_jobs.sh` lists directories with `find | sort`, which sorts by locale, ignoring case, so `rawData/averageDir` comes first (`-n 1`). `stitchitPreProcessingFiles` sorts last. Neither has `.tif` tiles, so `submit_all_jobs.sh` skips both ("no .tif tiles found"), but they still take up `-n` indices.
 - **Check that the ScanImage fix leaves `delaune` untouched,** on the HPC from the repo root (should print `True`):
   ```
