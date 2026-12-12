@@ -742,7 +742,7 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   - The run info's `stitch_threads` came out blank in this read, so each run's thread count was taken from its directory name.
 - **Now parent-repo change 7** (2-CPU stitch; Dave, 2026-12-10): request `--mem` ≤ 56 GB for the stitch instead of 128 GB. See the list at the top of "Profiling fork" for what to check before proposing it.
 
-**Stitching parameter sweep (written 2026-12-11, not yet run).** Do upstream's stitching parameters set the stitch's cost per TB? `optimize` is 26–82% of stitch time and the only superlinear stage (about bytes^2.4). It drops bad links one at a time and re-optimises after each, and upstream filters links only by `min_r=0.2` (the shift limits are passed as 0, i.e. off). So the parameters plausibly change both the cost and the 1.72 exponent.
+**Stitching parameter sweep (written 2026-12-11; run 2026-12-12, results pending; job IDs and status in "Still open").** Do upstream's stitching parameters set the stitch's cost per TB? `optimize` is 26–82% of stitch time and the only superlinear stage (about bytes^2.4). It drops bad links one at a time and re-optimises after each, and upstream filters links only by `min_r=0.2` (the shift limits are passed as 0, i.e. off). So the parameters plausibly change both the cost and the 1.72 exponent.
 - **Mechanism:**
   - `profiling/stitch_variants.txt` defines named variants as changes to `Run_BigStitcher.ijm`'s run() options: `key=value`, `+flag@stage` and `-flag`.
   - `submit_all_jobs.sh -P <name>` passes the name as `STITCH_VARIANT`. A name, not the option strings, because SLURM's `--export` list is comma-separated and the strings contain spaces and brackets.
@@ -817,7 +817,27 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   | 0223 | 454 s (472) | 292 s (298) | 48.2 px (48.7) | 6547 × 8380 × 23 |
   | 0150 | 1,447 s (1,480) | 1,133 s (1,173) | 13.3 px (17.6) | 8151 × 11436 × 30 |
 
-  Submit phase 2 once all three conversion arrays have finished. It doesn't need phase 1's stitches to finish. The commands, analysis plan and option-name caveat are in "Stitching parameter sweep" above. After it runs, check each variant's stitch log to confirm Fiji used its options.
+  **Phase 2 submitted 2026-12-12:** 18 stitches. Every variant printed exactly its intended one-line change (`baseline` none), and conversion and positions were skipped for every section. Stitch job IDs (0260 / 0223 / 0150):
+
+  | Variant | 0260 | 0223 | 0150 |
+  |---|---|---|---|
+  | `baseline` | 66451155 | 66451158 | 66451160 |
+  | `opt-nodrop` | 66451161 | 66451162 | 66451165 |
+  | `opt-oneround` | 66451166 | 66451167 | 66451171 |
+  | `filter-r50` | 66451172 | 66451175 | 66451176 |
+  | `filter-shift` | 66451177 | 66451178 | 66451182 |
+  | `pairwise-full` | 66451183 | 66451184 | 66451189 |
+
+  `pairwise-full` also sets `downsample_in_z=1`, because upstream downsamples z by 2 as well. So any slowdown in it partly comes from the extra z resolution.
+
+  **Paused 2026-12-12 while phase 2 runs.** Next steps, all read-only over Z:
+  1. **Confirm Fiji used each variant's options,** from its stitch log (`slurm-<jobid>.out`):
+     - `opt-nodrop` should show no link-dropping rounds;
+     - `filter-r50` and `filter-shift` should remove more links than `baseline`.
+  2. **Compare each variant with phase 2's `baseline` on cost:** wall time, core-h, stage times (`optimize` above all) and the exponent across the three sizes. Phase 1's `baseline` against phase 2's shows the noise.
+  3. **Compare them on quality:** `outcome/` (avg error, fused size, `depth_ratio`), plus `z_offsets.py` on each `sweep/st_*` directory, with neighbour x/y differences as in the WP4 comparison.
+
+  Run `collect_steps.py sweep/prof` on a local copy first. The analysis plan and option-name caveat are in "Stitching parameter sweep" above.
 - **WP6 follow-ups** (sweep done 2026-12-10; results in "WP6 sweep results" above):
   - ~~Get the true allocation from sacct~~ **Done 2026-12-10** (see "True allocation, from sacct" in the results).
     - That harvest first showed loop_128's two full tasks as `upstream`. Fixed in `harvest_sacct.py`: the profiled mark is the log's last line, and only stitch logs were searched past the first 256 KB, while a 128-tile loop task logs 263 KB. Now any log longer than that is searched in full.
