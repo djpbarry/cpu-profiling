@@ -809,6 +809,14 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   - 0223: 66448921 → 66448922 (tasks 0–21);
   - 0150: 66448945 → 66448946 (tasks 0–38).
 
+  **Phase 1 finished (2026-12-12):** 70 conversion tasks and 3 stitches, all exit 0. The `baseline` stitches matched the ladder's runs of the same sections:
+
+  | Section | Wall (ladder) | `optimize` (ladder) | Avg error (ladder) | Fused |
+  |---|---|---|---|---|
+  | 0260 | 104 s (117) | 31 s (31) | 3.5 px (3.5) | 4052 × 5216 × 15 |
+  | 0223 | 454 s (472) | 292 s (298) | 48.2 px (48.7) | 6547 × 8380 × 23 |
+  | 0150 | 1,447 s (1,480) | 1,133 s (1,173) | 13.3 px (17.6) | 8151 × 11436 × 30 |
+
   Submit phase 2 once all three conversion arrays have finished. It doesn't need phase 1's stitches to finish. The commands, analysis plan and option-name caveat are in "Stitching parameter sweep" above. After it runs, check each variant's stitch log to confirm Fiji used its options.
 - **WP6 follow-ups** (sweep done 2026-12-10; results in "WP6 sweep results" above):
   - ~~Get the true allocation from sacct~~ **Done 2026-12-10** (see "True allocation, from sacct" in the results).
