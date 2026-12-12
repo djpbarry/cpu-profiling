@@ -742,7 +742,7 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   - The run info's `stitch_threads` came out blank in this read, so each run's thread count was taken from its directory name.
 - **Now parent-repo change 7** (2-CPU stitch; Dave, 2026-12-10): request `--mem` ≤ 56 GB for the stitch instead of 128 GB. See the list at the top of "Profiling fork" for what to check before proposing it.
 
-**Stitching parameter sweep (written 2026-12-11; run 2026-12-12, results pending; job IDs and status in "Still open").** Do upstream's stitching parameters set the stitch's cost per TB? `optimize` is 26–82% of stitch time and the only superlinear stage (about bytes^2.4). It drops bad links one at a time and re-optimises after each, and upstream filters links only by `min_r=0.2` (the shift limits are passed as 0, i.e. off). So the parameters plausibly change both the cost and the 1.72 exponent.
+**Stitching parameter sweep (written 2026-12-11; run and analysed 2026-12-12; results below, job IDs and what's left in "Still open").** Do upstream's stitching parameters set the stitch's cost per TB? `optimize` is 26–82% of stitch time and the only superlinear stage (about bytes^2.4). It drops bad links one at a time and re-optimises after each, and upstream filters links only by `min_r=0.2` (the shift limits are passed as 0, i.e. off). So the parameters plausibly change both the cost and the 1.72 exponent.
 - **Mechanism:**
   - `profiling/stitch_variants.txt` defines named variants as changes to `Run_BigStitcher.ijm`'s run() options: `key=value`, `+flag@stage` and `-flag`.
   - `submit_all_jobs.sh -P <name>` passes the name as `STITCH_VARIANT`. A name, not the option strings, because SLURM's `--export` list is comma-separated and the strings contain spaces and brackets.
@@ -837,8 +837,7 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   - `opt-nodrop` is nearly as cheap (0.65 core-h on 0150) and the tidiest in z (14–16 planes). But its neighbouring tiles move the most relative to each other in x/y (median 19–23 px), because it keeps every junk link.
   - `pairwise-full` makes z placement worse: 42–52 planes, and neighbour Δz p95 8–10 planes. Full z resolution lets phase correlation find spurious z shifts of up to 5 planes per link.
   - **Rough whole-brain effect,** not fitted: at `filter-shift`'s 0.36 core-h per GB (0150), JKAW216's 386 GB would stitch for about 140 core-h at 6 CPUs, against about 470 for `baseline`. It hasn't been run at 2 CPUs or on the largest sections.
-- **Links kept after filtering** can be counted after the fact: the XML's `PairwiseResult` count plus the log's `Removed link` lines, as above. Nothing records it automatically.
-- *(Before the run:)* the number of links kept after filtering wasn't recorded. Possibly readable from the dataset XML; worth adding to `z_offsets.py` if the sweep shows the filter matters.
+- **Links kept after filtering** can be counted after the fact: the XML's `PairwiseResult` count plus the log's `Removed link` lines, as above. Nothing records it automatically; worth adding to `z_offsets.py` if the filter is pursued.
 
 **To-do: visual checks** (added 2026-12-12). Every quality measure so far comes from the transforms in the dataset XMLs. These fused stacks need looking at by eye, for example in Fiji with a virtual stack or BigDataViewer, because they're 0.5–9 GB each.
 - **Location:** paths are relative to the HPC repo copy, `/nemo/stp/lm/working/barryd/hpc/projects/stps/lm/barryd/cpu-profiling` (Dave's Z: is `Z:\working\barryd\hpc\projects\stps\lm\barryd\cpu-profiling`).
@@ -866,7 +865,7 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
 - Keep each `*_dataset.xml` before deleting a stitch directory, as with the `delaune` baseline.
 
 **Still open:**
-- **Run the stitching parameter sweep.** **Phase 1 submitted 2026-12-12.** The submission printed `baseline: 0 run() line(s) changed`, and positions were skipped for all three sections. Job IDs (conversion → stitch):
+- **Stitching parameter sweep: run and analysed (2026-12-12); three things left,** listed after the job IDs below. **Phase 1 submitted 2026-12-12.** The submission printed `baseline: 0 run() line(s) changed`, and positions were skipped for all three sections. Job IDs (conversion → stitch):
   - 0260: 66448911 → 66448912 (tasks 0–8);
   - 0223: 66448921 → 66448922 (tasks 0–21);
   - 0150: 66448945 → 66448946 (tasks 0–38).
@@ -893,18 +892,9 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   `pairwise-full` also sets `downsample_in_z=1`, because upstream downsamples z by 2 as well. So any slowdown in it partly comes from the extra z resolution.
 
   **Phase 2 finished and analysed 2026-12-12:** see "Results" under "Stitching parameter sweep". Still to do:
-  - inspect `filter-shift` against `baseline` visually at tile seams, e.g. 0150 in `sweep/st_filter-shift2` and `sweep/st_baseline2`;
+  - inspect `filter-shift` against `baseline` visually at tile seams (item 1 of "To-do: visual checks");
   - decide whether to propose a parameter change upstream;
-  - run `collect_steps.py sweep/prof`.
-
-  The plan as written before the run (steps 1–3 below are done):
-  1. **Confirm Fiji used each variant's options,** from its stitch log (`slurm-<jobid>.out`):
-     - `opt-nodrop` should show no link-dropping rounds;
-     - `filter-r50` and `filter-shift` should remove more links than `baseline`.
-  2. **Compare each variant with phase 2's `baseline` on cost:** wall time, core-h, stage times (`optimize` above all) and the exponent across the three sizes. Phase 1's `baseline` against phase 2's shows the noise.
-  3. **Compare them on quality:** `outcome/` (avg error, fused size, `depth_ratio`), plus `z_offsets.py` on each `sweep/st_*` directory, with neighbour x/y differences as in the WP4 comparison.
-
-  Run `collect_steps.py sweep/prof` on a local copy first. The analysis plan and option-name caveat are in "Stitching parameter sweep" above.
+  - run `collect_steps.py sweep/prof` (on a local copy), so the sweep's rows get `status` and merged `stages.csv`/`outcome.csv` like the other runs.
 - **WP6 follow-ups** (sweep done 2026-12-10; results in "WP6 sweep results" above):
   - ~~Get the true allocation from sacct~~ **Done 2026-12-10** (see "True allocation, from sacct" in the results).
     - That harvest first showed loop_128's two full tasks as `upstream`. Fixed in `harvest_sacct.py`: the profiled mark is the log's last line, and only stitch logs were searched past the first 256 KB, while a 128-tile loop task logs 263 KB. Now any log longer than that is searched in full.
