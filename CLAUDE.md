@@ -801,7 +801,69 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   - cost: wall, core-h, stage times (`optimize` above all), and the exponent across the three sizes;
   - quality: avg error, `depth_ratio`, `bbox_ratio` (in `outcome.csv`), and `z_offsets.py` on each `sweep/st_*` directory: neighbour differences in z and x/y.
   - A cheaper variant only counts as a saving if its placements are no worse.
-- **Not recorded yet:** the number of links kept after filtering. Possibly readable from the dataset XML; worth adding to `z_offsets.py` if the sweep shows the filter matters.
+- **Results (2026-12-12; all 21 stitches exit 0; analysed read-only over Z: with scratch scripts `sweep_check.py` and `sweep_compare.py`, not committed):**
+  - **Every variant's options took effect.** Checked from each dataset XML's `PairwiseResult`s and each stitch log:
+    - `filter-r50`: the lowest kept r is 0.500;
+    - `filter-shift`: every kept shift is ≤ 10 px in x/y and ≤ 2 planes in z;
+    - `opt-nodrop`: no `Removed link` lines in its logs;
+    - `pairwise-full`: different r values, and its pairwise stage takes 4–5× longer.
+
+    The XML keeps only links that survived both the filter and the optimiser's dropping. So links after filtering = XML count + `Removed link` lines; for `baseline` that's 708 / 1,879 / 3,547.
+  - **Pairwise shifts are corrections to the stage positions, and `baseline` keeps corrections of up to 284 px** in x/y, more than a tile step (270 px), against about 20 px of overlap.
+  - **Noise:** `baseline` phase 1 against phase 2 differed by 3–16% in wall time. 0150's fused depth was 30 against 27 planes.
+  - **Results by variant** (sections 0260 / 0223 / 0150; core-h = `wall_s` × 6 CPUs):
+
+    | Variant | Core-h | `optimize` (s) | Fused depth (planes) | Neighbour Δxy median (px) | Neighbour Δxy p95 (px) | Neighbour Δz p95 (planes) |
+    |---|---|---|---|---|---|---|
+    | `baseline` (phase 2) | 0.20 / 0.80 / 2.47 | 31 / 292 / 1,160 | 15 / 22 / 27 | 8.6 / 16.9 / 13.2 | 246 / 64 / 61 | 2.3 / 5.8 / 4.0 |
+    | `opt-nodrop` | 0.13 / 0.31 / 0.65 | 1 / 12 / 87 | 14 / 14 / 16 | 18.7 / 23.0 / 19.4 | 128 / 118 / 114 | 1.6 / 1.3 / 1.4 |
+    | `opt-oneround` | 0.17 / 0.78 / **7.08** | 33 / 295 / 958 | 15 / 46 / **1,447** | 8.6 / 16.6 / 13.2 | 246 / 61 / 63 | 2.4 / 4.6 / 4.0 |
+    | `filter-r50` | 0.13 / 0.34 / 0.91 | 11 / 41 / 254 | 19 / 19 / 24 | 13.7 / 16.8 / 13.3 | 160 / 249 / 189 | 2.4 / 2.3 / 2.7 |
+    | `filter-shift` | **0.12 / 0.30 / 0.61** | 1 / 20 / 74 | 14 / 17 / 19 | **4.9 / 6.6 / 5.4** | **10 / 22 / 13** | 1.4 / 1.8 / 1.7 |
+    | `pairwise-full` | 0.16 / 0.40 / 0.99 | 8 / 30 / 217 | 42 / 42 / 52 | 12.0 / 15.9 / 13.9 | 104 / 176 / 246 | 8.0 / 9.8 / 9.0 |
+
+  - **Cost exponents across the three sizes:** three points each, so rough. Log–log slope of core-h against raw bytes:
+    - `baseline` 1.64 (the ladder gave 1.72);
+    - `filter-shift` 1.06, `opt-nodrop` 1.05, `pairwise-full` 1.18, `filter-r50` 1.26.
+
+    So the superlinear growth comes from the optimiser dropping bad links one at a time: remove the bad links up front, or don't drop them, and cost grows about linearly.
+  - **`opt-oneround` fails on large sections.** Without the second round, groups of tiles with no links between them aren't placed by stage metadata.
+    - On 0150 the fused stack is 12,751 × 20,765 × 1,447 (`bbox_ratio` 1.83, `depth_ratio` 177), with 98.5 GB peak RSS, 3,046 s of fusion and 7.08 core-h.
+    - Its log's final avg error is the lowest of all (0.05 px), so **avg error can't judge a stitch, or compare optimisation strategies**.
+  - **`filter-shift` is the cheapest:** about 4× less than `baseline` on 0150 (0.61 against 2.47 core-h). On every neighbour measure it also stays closest to the stage grid.
+  - **Caveat: that "quality" is partly circular.** These measures count how far tiles moved relative to the stage positions. `filter-shift` forbids moves over 10 px per link, so it scores well by construction. They show the result is consistent with the stage grid, not that it's correctly aligned.
+    - What isn't circular: `baseline` keeps links of up to 284 px correction against 20 px of overlap, which can't be real matches.
+    - `filter-shift` isn't confirmed better until fused images are inspected at tile seams, against `baseline`'s. StitchIt's reference stitch, which uses stage positions only, is another comparison.
+  - `opt-nodrop` is nearly as cheap (0.65 core-h on 0150) and the tidiest in z (14–16 planes). But its neighbouring tiles move the most relative to each other in x/y (median 19–23 px), because it keeps every junk link.
+  - `pairwise-full` makes z placement worse: 42–52 planes, and neighbour Δz p95 8–10 planes. Full z resolution lets phase correlation find spurious z shifts of up to 5 planes per link.
+  - **Rough whole-brain effect,** not fitted: at `filter-shift`'s 0.36 core-h per GB (0150), JKAW216's 386 GB would stitch for about 140 core-h at 6 CPUs, against about 470 for `baseline`. It hasn't been run at 2 CPUs or on the largest sections.
+- **Links kept after filtering** can be counted after the fact: the XML's `PairwiseResult` count plus the log's `Removed link` lines, as above. Nothing records it automatically.
+- *(Before the run:)* the number of links kept after filtering wasn't recorded. Possibly readable from the dataset XML; worth adding to `z_offsets.py` if the sweep shows the filter matters.
+
+**To-do: visual checks** (added 2026-12-12). Every quality measure so far comes from the transforms in the dataset XMLs. These fused stacks need looking at by eye, for example in Fiji with a virtual stack or BigDataViewer, because they're 0.5–9 GB each.
+- **Location:** paths are relative to the HPC repo copy, `/nemo/stp/lm/working/barryd/hpc/projects/stps/lm/barryd/cpu-profiling` (Dave's Z: is `Z:\working\barryd\hpc\projects\stps\lm\barryd\cpu-profiling`).
+- **Each stitch's files:** each `*-fused` directory also holds the dataset XML and `.h5`, so the same stitch can be opened in BigStitcher to see tile outlines.
+- **What to look for:** tile seams. Is structure continuous across them, or doubled, cut off or offset?
+
+1. **Sweep: `filter-shift` against `baseline`** (priority; it decides whether to propose `filter-shift` upstream):
+   - [ ] `sweep/st_baseline2/JKAW216-0150-fused/fused_fused_tp_0_ch_0.tif` (4.7 GB)
+   - [ ] `sweep/st_filter-shift2/JKAW216-0150-fused/fused_fused_tp_0_ch_0.tif` (3.2 GB)
+   - [ ] `sweep/st_baseline2/JKAW216-0223-fused/fused_fused_tp_0_ch_0.tif` (2.3 GB; `baseline` avg error 48 px, the worst of the three)
+   - [ ] `sweep/st_filter-shift2/JKAW216-0223-fused/fused_fused_tp_0_ch_0.tif` (1.6 GB)
+   - [ ] optional, the runner-up: `sweep/st_opt-nodrop2/JKAW216-0150-fused/fused_fused_tp_0_ch_0.tif` (2.8 GB)
+2. **Reference: StitchIt's stitch of the same section,** which places tiles by stage position, with its own rotation correction.
+   - [ ] the `stitchedImages_100` directory under `/nemo/project/proj-lm-kohlj/working/brainsaw_data/JKAW216/` (`Y:\working\brainsaw_data\JKAW216\`), section 0150. The layout inside hasn't been checked; read-only.
+3. **Ladder: the z-offset outliers** behind the "implausible placements" caveat in the README:
+   - [ ] `ladder/stitched/JKAW216-0201-fused/fused_fused_tp_0_ch_0.tif` (3.8 GB; the most neighbouring pairs a whole stack apart, 4%)
+   - [ ] `ladder/stitched/JKAW216-0214-fused/fused_fused_tp_0_ch_0.tif` (3.8 GB; the steepest z gradient, 16 planes)
+   - Which tiles are outliers comes from `python3 profiling/z_offsets.py ladder/stitched --tiles z_tiles.csv`; sort by `z_rel`. Positions are in pixels.
+   - Also check whether the z gradient is real: the top and bottom planes should show different tissue across the section if it is.
+4. **`delaune` baseline: a "good" section,** to confirm by eye the misalignment found in the XMLs (median tile about 400 px from its stage position):
+   - [ ] `stitched/delaune_220501_hml_old_young_female_male-0020-fused/fused_fused_tp_0_ch_0.tif` (4.5 GB; `ch_1` is the other channel)
+
+**Disk to free once the checks are done** (temporary outputs, not needed for the figures):
+- [ ] `sweep/st_opt-oneround2/JKAW216-0150-fused/fused_fused_tp_0_ch_0.tif` is **714 GB**, the failed `opt-oneround` stitch (1,447 planes). Delete it now unless it's wanted as an example. Its outcome and steps rows are already recorded in `sweep/prof`.
+- Keep each `*_dataset.xml` before deleting a stitch directory, as with the `delaune` baseline.
 
 **Still open:**
 - **Run the stitching parameter sweep.** **Phase 1 submitted 2026-12-12.** The submission printed `baseline: 0 run() line(s) changed`, and positions were skipped for all three sections. Job IDs (conversion → stitch):
@@ -830,7 +892,12 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
 
   `pairwise-full` also sets `downsample_in_z=1`, because upstream downsamples z by 2 as well. So any slowdown in it partly comes from the extra z resolution.
 
-  **Paused 2026-12-12 while phase 2 runs.** Next steps, all read-only over Z:
+  **Phase 2 finished and analysed 2026-12-12:** see "Results" under "Stitching parameter sweep". Still to do:
+  - inspect `filter-shift` against `baseline` visually at tile seams, e.g. 0150 in `sweep/st_filter-shift2` and `sweep/st_baseline2`;
+  - decide whether to propose a parameter change upstream;
+  - run `collect_steps.py sweep/prof`.
+
+  The plan as written before the run (steps 1–3 below are done):
   1. **Confirm Fiji used each variant's options,** from its stitch log (`slurm-<jobid>.out`):
      - `opt-nodrop` should show no link-dropping rounds;
      - `filter-r50` and `filter-shift` should remove more links than `baseline`.
