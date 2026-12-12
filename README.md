@@ -34,7 +34,9 @@ opt-in options that should also go upstream (listed in `CLAUDE.md`).
 **Stitching JKAW216 as upstream runs it would cost about 11,000 core-hours. Three changes bring that
 to about 570, roughly 20× less.** None of them should change the stitched output beyond BigStitcher's
 run-to-run variation: batched conversion gives bit-identical tiles, and the stitch exiting runs the same macro.
-The 2-CPU stitch's output hasn't been compared with the 6-CPU one.
+The 2-CPU stitch's output was compared with the 6-CPU one on one section (1,053 tiles, 13 stitches at
+2–32 CPUs). Fused size, average error and tile placements all fall within the spread between repeats
+of the same setting.
 
 | Configuration | Conversion | Stitching | Total core-h | Core-h per TB raw |
 |---|---|---|---|---|

@@ -62,7 +62,7 @@ This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCric
      - choose the value: 48 GB was tested (heap 36 GB);
      - check the largest JKAW216 section (0120, 1,364 tiles; about 70 min expected) fits the 119-min timeout at 2 CPUs;
      - check a `delaune` section, whose stitch peaked at 21–24 GB RSS (6 CPUs) and has 4× the bytes per tile;
-     - compare the WP4 outputs at 2 and 6 CPUs (fused size, `depth_ratio`, avg error, `z_offsets.py`) against the run-to-run variation, since the README now says this hasn't been done;
+     - ~~compare the WP4 outputs at 2 and 6 CPUs against the run-to-run variation~~ **done 2026-12-12:** no difference beyond it; see "WP4 output comparison";
      - say it depends on nemo's `MaxMemPerCPU`; on another cluster, set `--cpus-per-task=2` as well.
 
 Changes 1–5 keep upstream's behaviour when not triggered: no header, no averaging, no `-t`, no `-r`, and the same set of array tasks, now written as ranges. Change 6 is inert without `-k`; whether upstream should make it the default is part of the proposal. Change 7 deliberately changes upstream's default: the stitch's output shouldn't change, only its allocation and turnaround.
@@ -719,6 +719,27 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
 - **Memory:** peak RSS 8–16 GB, highest at N = 1–2. So `-g 48G` leaves plenty of room; 32 GB would probably do for this section, but the largest section (0120) peaked at 13.3 GB at 6 CPUs and hasn't been measured at 2.
 - **Noise:** repeats agree within 1–3%, except N = 2 (7%) and N = 16 (13%). `define_resave` was about 10% slower than the ladder's (195 against 177 s), probably from 12 stitches reading the same tiles at once.
 - **Whole JKAW216 brain at 2 CPUs:** scaling the brain-weighted 468 core-h by 1.14 / 1.65 gives about **320 core-h** (about 830 core-h/TB), assuming the saving holds across section sizes. That isn't measured: `optimize`'s share grows with size, and it scales better than the other stages, so the saving may be smaller on big sections. The largest section (0120) would take roughly 1955 s × 2.1 ≈ 70 min at 2 CPUs, inside the 119-min timeout.
+- **WP4 output comparison (2026-12-12):**
+  - **Data:** the 12 WP4 stitches of 0177 plus the ladder's 6-CPU stitch (128 GB, 96 GB heap), read-only over Z:. Each stitch's output directory was found from the `Output will be saved in` line in its log. Scratch script, not committed: `outcome/` figures plus `z_offsets.py` on each `wp4/st_u*_r*` dataset XML, and neighbour x/y differences.
+  - **Results:**
+
+    | | 2 CPUs (u1, u2; 4 runs) | 6 CPUs (ladder; 1 run) | 4–32 CPUs (8 runs) |
+    |---|---|---|---|
+    | Fused x × y | 7358–7496 × 10941–10996 | 7365 × 10902 | 7352–7389 × 10945–11034 |
+    | Fused depth (planes) | 23, 26, 30, 30 | 29 | 23–26 |
+    | Avg error | 53–63 px | 59 px | 57–64 px |
+    | z range | 14.0–20.7 | 18.7 | 13.7–16.4 |
+    | Neighbour Δz median / p95 | 0.02–0.07 / 3.7–4.4 | 0.02 / 3.8 | 0.02–0.15 / 3.7–4.4 |
+    | Pairs Δz ≥ half a stack | 4–7% | 4% | 3–7% |
+    | Neighbour Δxy median; pairs > 10 px | 14.0–14.5 px; 68% | 14.4 px; 68% | 14.1–14.6 px; 68–69% |
+    | Neighbour Δxy p95 | 81–111 px | 136 px | 93–148 px |
+
+  - **Conclusion:** 2 CPUs gives no output change beyond run-to-run variation. Both u2 stitches were 30 planes deep, the deepest, but the ladder's 6-CPU stitch was 29, and the two u1 stitches, also on 2 CPUs, were 23 and 26.
+  - **Caveats:**
+    - one section only;
+    - the 6-CPU reference is a single run, with a different heap (96 GB against 36 GB) and its own conversion, though batched conversion is bit-identical;
+    - there was no 6-CPU run at 48 GB.
+  - The run info's `stitch_threads` came out blank in this read, so each run's thread count was taken from its directory name.
 - **Now parent-repo change 7** (2-CPU stitch; Dave, 2026-12-10): request `--mem` ≤ 56 GB for the stitch instead of 128 GB. See the list at the top of "Profiling fork" for what to check before proposing it.
 
 **Stitching parameter sweep (written 2026-12-11, not yet run).** Do upstream's stitching parameters set the stitch's cost per TB? `optimize` is 26–82% of stitch time and the only superlinear stage (about bytes^2.4). It drops bad links one at a time and re-optimises after each, and upstream filters links only by `min_r=0.2` (the shift limits are passed as 0, i.e. off). So the parameters plausibly change both the cost and the 1.72 exponent.
@@ -783,7 +804,12 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
 - **Not recorded yet:** the number of links kept after filtering. Possibly readable from the dataset XML; worth adding to `z_offsets.py` if the sweep shows the filter matters.
 
 **Still open:**
-- **Run the stitching parameter sweep** (paused 2026-12-11 after building and local tests). The commands, analysis plan and option-name caveat are in "Stitching parameter sweep" above. After it runs, check each variant's stitch log to confirm Fiji used its options.
+- **Run the stitching parameter sweep.** **Phase 1 submitted 2026-12-12.** The submission printed `baseline: 0 run() line(s) changed`, and positions were skipped for all three sections. Job IDs (conversion → stitch):
+  - 0260: 66448911 → 66448912 (tasks 0–8);
+  - 0223: 66448921 → 66448922 (tasks 0–21);
+  - 0150: 66448945 → 66448946 (tasks 0–38).
+
+  Submit phase 2 once all three conversion arrays have finished. It doesn't need phase 1's stitches to finish. The commands, analysis plan and option-name caveat are in "Stitching parameter sweep" above. After it runs, check each variant's stitch log to confirm Fiji used its options.
 - **WP6 follow-ups** (sweep done 2026-12-10; results in "WP6 sweep results" above):
   - ~~Get the true allocation from sacct~~ **Done 2026-12-10** (see "True allocation, from sacct" in the results).
     - That harvest first showed loop_128's two full tasks as `upstream`. Fixed in `harvest_sacct.py`: the profiled mark is the log's last line, and only stitch logs were searched past the first 256 KB, while a 128-tile loop task logs 263 KB. Now any log longer than that is searched in full.
