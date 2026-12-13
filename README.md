@@ -24,8 +24,8 @@ opt-in options that should also go upstream (listed in `CLAUDE.md`).
 > BigStitcher 3.0.8 under Java 21, with upstream's stitching parameters. Measured in December 2026
 > on 11 whole sections spanning the brain's range of sizes, plus sweeps of threads and tiles per
 > task. Costs depend on tile size, section size and image content, so treat these as one data
-> point and measure your own (steps 3–5). Some tile placements look implausible (see "Caveats"):
-> the costs are real, but the alignment needs checking.
+> point and measure your own (steps 3–5). Checked by eye, the stitched sections are usable but not
+> clean: errors are visible, and some sections have tiles displaced in depth (see "Caveats").
 
 ![Stitching cost against threads, section size and tiles](docs/cpu_intensity.png)
 
@@ -37,6 +37,11 @@ run-to-run variation: batched conversion gives bit-identical tiles, and the stit
 The 2-CPU stitch's output was compared with the 6-CPU one on one section (1,053 tiles, 13 stitches at
 2–32 CPUs). Fused size, average error and tile placements all fall within the spread between repeats
 of the same setting.
+
+A fourth change, discarding implausible tile matches before the global optimisation, cut the
+stitch's cost by 1.7–4× on three sections, with no visible loss of quality (see "Stitching
+parameters" below). It isn't in the table, because it hasn't been combined with the other three
+or run across the whole brain.
 
 | Configuration | Conversion | Stitching | Total core-h | Core-h per TB raw |
 |---|---|---|---|---|
@@ -120,6 +125,34 @@ busy. One 1,053-tile section, stitched twice at each thread count, all with 48 G
 - **How to get 2 CPUs:** on this partition SLURM allocates CPUs to cover the memory request (28 GB per CPU), so upstream's 128 GB forces 6 CPUs. Requesting ≤ 56 GB gives 2.
 - **Untested:** the largest section (1,364 tiles) should take about 70 minutes at 2 CPUs, inside the 2 h limit, but this hasn't been run.
 
+### Stitching parameters: discard implausible matches first
+
+Upstream's macro keeps every pairwise match with a correlation of at least 0.2. Some kept matches
+move a tile by up to 284 px from its stage position, though neighbouring tiles overlap by only
+about 20 px, so they can't be real matches. The global optimisation then drops bad matches one at
+a time and re-optimises after each. That repeated re-optimisation is what makes stitching cost grow
+faster than section size.
+
+`filter-shift` turns on a filter already in the macro's `Filter pairwise shifts` step, which upstream
+passes but leaves off: discard any match that moves a tile more than 10 px in x or y (half the
+overlap) or 2 planes in z. Three sections, at upstream's 6 CPUs:
+
+| Tiles | Upstream: wall, core-h | `filter-shift`: wall, core-h | Global optimisation (s), upstream → `filter-shift` | Fused depth (planes), upstream → `filter-shift` |
+|---|---|---|---|---|
+| 266 | 2.0 min, 0.20 | 1.2 min, 0.12 | 31 → 1 | 15 → 14 |
+| 690 | 8.0 min, 0.80 | 3.0 min, 0.30 | 292 → 20 | 22 → 17 |
+| 1,218 | 24.7 min, 2.47 | 6.1 min, 0.61 | 1,160 → 74 | 27 → 19 |
+
+- **Cost grows about linearly with section size:** as bytes^1.08, against 1.70 for upstream (fitted to all 17 stitches at upstream's parameters). Three points only for `filter-shift`, so this is rough.
+- **Checked by eye,** the filtered stitches looked at least as good as upstream's: the same on the 1,218-tile section, and better on the 690-tile one, where upstream's wasn't great.
+- **Whole brain, roughly:** a power law through the three sections, summed over every section's real size, gives about 130 core-h at 6 CPUs, against about 470 for upstream. Three points extrapolated to 305 sections, and not combined with the 2-CPU stitch.
+- **Other variants tried, one change each:**
+  - not dropping bad matches is as cheap, but its stitch looked worse;
+  - a correlation threshold of 0.5 sat in between;
+  - pairwise shifts at full resolution spread tiles further in depth (42–52 planes);
+  - a single round of optimisation, without placing unlinked tiles by stage position, broke the 1,218-tile section: a fused stack 1,447 planes deep, 98 GB of memory and a 714 GB file.
+- **The average error that BigStitcher reports can't judge a stitch.** The broken single-round stitch reported the lowest of any run, 0.05 px.
+
 ### Disk
 
 Peak scratch is about **4.5× the raw data**: converted tiles, BigStitcher's HDF5 copy and the
@@ -137,7 +170,7 @@ size. The raw data is only read.
     - a minority of tiles. In the seven sections of 588 tiles or more, 3.5–11% of neighbouring pairs differ by half a stack or more, and up to 4% by a whole stack. A real match can't produce a whole-stack offset, because the two stacks would then share no depth.
   - **In x/y:** neighbouring tiles were moved a median 9–17 px relative to each other, and the worst 5% by 29–258 px, against about 20 px of overlap.
 
-  These figures come from the transforms only. Confirming them needs a visual check of the fused stacks at the seams of the outlying tiles. These placements come from upstream's stitching parameters, and fixing them is upstream's job. They also affect cost: the global optimisation's time depends on how many bad links it drops, so the 1.72 exponent holds only for these parameters.
+  **Checked by eye:** the two sections these measures flagged worst looked not great, and the stitches overall looked usable: errors were visible and some sections had a lot of movement in depth, but the overall structure was right. These placements come from upstream's stitching parameters. They also affect cost: the global optimisation's time depends on how many bad links it drops, so the 1.72 exponent holds only for these parameters (see "Stitching parameters").
 - **Stitching isn't deterministic.** Identical inputs gave slightly different fused sizes and errors. Stitch time varied by about ±6% between identical runs, and up to 13% at high thread counts.
 - **One brain, one cluster.** The per-TB rates depend on tile size, section size, tissue content and the partition's memory-per-CPU rule.
 
@@ -148,6 +181,7 @@ Changes are proposed to [brainsaw-data-processing](https://github.com/FrancisCri
   - have the stitch exit when the macro ends (Fiji `-batch`, not `-macro`);
   - convert many tiles per task, in one Python process;
   - request ≤ 56 GB for the stitch.
+- **A fourth cost fix, not in the table:** turn on the macro's shift filter (`filter-shift`, above). It's tested on three sections only.
 - **Bug fixes found along the way** (listed in `CLAUDE.md`):
   - a header row in `tilePositions.csv` silently shifted every tile's position;
   - sections over about 1,000 tiles were never converted, because `sbatch` refuses the long `--array` list. Their stitches then ran with no dependency, on an empty directory;
