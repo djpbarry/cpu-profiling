@@ -33,6 +33,33 @@ Key invariant: **stage positions and tile/z indices are correlated by row positi
 
 `input-test/` and `output-test/` are small real example datasets (two sections) used to demonstrate/verify the pipeline end-to-end; `output-test` shows the expected final fused output shape.
 
+## Visual checks (JKAW216, done 2026-12-13)
+
+Every quality measure before this came from the transforms in the dataset XMLs, so Dave inspected fused stacks by eye (paths relative to the HPC repo copy, `/nemo/stp/lm/working/barryd/hpc/projects/stps/lm/barryd/cpu-profiling`, which is `Z:\working\barryd\hpc\projects\stps\lm\barryd\cpu-profiling` on his desktop).
+
+**Overall verdict (Dave):** JKAW216's stitches are OK but not great. Errors are visible, and some sections show a lot of movement in z, but the overall structure is right. So the stitch costs measured here are the costs of usable output, with that caveat.
+
+| Stack | Verdict |
+|---|---|
+| `sweep/st_baseline2/JKAW216-0150-fused` | OK |
+| `sweep/st_filter-shift2/JKAW216-0150-fused` | OK |
+| `sweep/st_baseline2/JKAW216-0223-fused` (avg error 48 px) | not great |
+| `sweep/st_filter-shift2/JKAW216-0223-fused` | OK |
+| `sweep/st_opt-nodrop2/JKAW216-0150-fused` | not great |
+| `ladder/stitched/JKAW216-0201-fused` (most whole-stack z jumps) | not great |
+| `ladder/stitched/JKAW216-0214-fused` (steepest z gradient) | not great |
+
+(`fused_fused_tp_0_ch_0.tif` in each.)
+
+- **`filter-shift` looked at least as good as `baseline`:** as good on 0150, and better on 0223, where `baseline` wasn't great. So its 4× lower stitch cost on 0150 doesn't come at a visible cost in quality, on these two sections. It's the candidate parameter change to propose upstream.
+- **`opt-nodrop` looked worse,** consistent with its x/y neighbour measures; drop it as a candidate.
+- **The ladder's z outliers are visible:** both sections flagged by `z_offsets.py` looked not great, so its neighbour measures do pick out poor stitches.
+- **Not done:** StitchIt's reference stitch, `stitchedImages_100` under `/nemo/project/proj-lm-kohlj/working/brainsaw_data/JKAW216/`, read-only. Optional now.
+- **Dropped (Dave, 2026-12-13): `delaune`'s stitching quality.** It's out of the README already. Its fused 0020 looked empty: a flat offset of about 1,090 counts with very sparse signal. Don't spend more time on it.
+**Disk to free once the checks are done** (temporary outputs, not needed for the figures):
+- [ ] `sweep/st_opt-oneround2/JKAW216-0150-fused/fused_fused_tp_0_ch_0.tif` is **714 GB**, the failed `opt-oneround` stitch (1,447 planes). Delete it now unless it's wanted as an example. Its outcome and steps rows are already recorded in `sweep/prof`.
+- Keep each `*_dataset.xml` before deleting a stitch directory, as with the `delaune` baseline.
+
 ## Profiling fork
 
 This repo is a fork of [brainsaw-data-processing](https://github.com/FrancisCrickInstitute/brainsaw-data-processing), extended per `brainsaw_profiling_fork_plan.md` to measure CPU core-hours, peak RAM and peak disk per step. **With profiling off, the pipeline must behave exactly like upstream**: every hook in an upstream file is inert unless `PROFILE_DIR` is set. New code lives in `profiling/`. The only exceptions are parent-repo changes 1–6 listed next (change 7 is a setting with no code change in the fork), which must be ported upstream so the two stay in step.
@@ -742,7 +769,7 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   - The run info's `stitch_threads` came out blank in this read, so each run's thread count was taken from its directory name.
 - **Now parent-repo change 7** (2-CPU stitch; Dave, 2026-12-10): request `--mem` ≤ 56 GB for the stitch instead of 128 GB. See the list at the top of "Profiling fork" for what to check before proposing it.
 
-**Stitching parameter sweep (written 2026-12-11; run 2026-12-12, results pending; job IDs and status in "Still open").** Do upstream's stitching parameters set the stitch's cost per TB? `optimize` is 26–82% of stitch time and the only superlinear stage (about bytes^2.4). It drops bad links one at a time and re-optimises after each, and upstream filters links only by `min_r=0.2` (the shift limits are passed as 0, i.e. off). So the parameters plausibly change both the cost and the 1.72 exponent.
+**Stitching parameter sweep (written 2026-12-11; run 2026-12-12; results below, visual check in "Visual checks" near the top; job IDs in "Still open").** Do upstream's stitching parameters set the stitch's cost per TB? `optimize` is 26–82% of stitch time and the only superlinear stage (about bytes^2.4). It drops bad links one at a time and re-optimises after each, and upstream filters links only by `min_r=0.2` (the shift limits are passed as 0, i.e. off). So the parameters plausibly change both the cost and the 1.72 exponent.
 - **Mechanism:**
   - `profiling/stitch_variants.txt` defines named variants as changes to `Run_BigStitcher.ijm`'s run() options: `key=value`, `+flag@stage` and `-flag`.
   - `submit_all_jobs.sh -P <name>` passes the name as `STITCH_VARIANT`. A name, not the option strings, because SLURM's `--export` list is comma-separated and the strings contain spaces and brackets.
@@ -840,31 +867,6 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
 - **Links kept after filtering** can be counted after the fact: the XML's `PairwiseResult` count plus the log's `Removed link` lines, as above. Nothing records it automatically.
 - *(Before the run:)* the number of links kept after filtering wasn't recorded. Possibly readable from the dataset XML; worth adding to `z_offsets.py` if the sweep shows the filter matters.
 
-**To-do: visual checks** (added 2026-12-12). Every quality measure so far comes from the transforms in the dataset XMLs. These fused stacks need looking at by eye, for example in Fiji with a virtual stack or BigDataViewer, because they're 0.5–9 GB each.
-- **Location:** paths are relative to the HPC repo copy, `/nemo/stp/lm/working/barryd/hpc/projects/stps/lm/barryd/cpu-profiling` (Dave's Z: is `Z:\working\barryd\hpc\projects\stps\lm\barryd\cpu-profiling`).
-- **Each stitch's files:** each `*-fused` directory also holds the dataset XML and `.h5`, so the same stitch can be opened in BigStitcher to see tile outlines.
-- **What to look for:** tile seams. Is structure continuous across them, or doubled, cut off or offset?
-
-1. **Sweep: `filter-shift` against `baseline`** (priority; it decides whether to propose `filter-shift` upstream):
-   - [ ] `sweep/st_baseline2/JKAW216-0150-fused/fused_fused_tp_0_ch_0.tif` (4.7 GB)
-   - [ ] `sweep/st_filter-shift2/JKAW216-0150-fused/fused_fused_tp_0_ch_0.tif` (3.2 GB)
-   - [ ] `sweep/st_baseline2/JKAW216-0223-fused/fused_fused_tp_0_ch_0.tif` (2.3 GB; `baseline` avg error 48 px, the worst of the three)
-   - [ ] `sweep/st_filter-shift2/JKAW216-0223-fused/fused_fused_tp_0_ch_0.tif` (1.6 GB)
-   - [ ] optional, the runner-up: `sweep/st_opt-nodrop2/JKAW216-0150-fused/fused_fused_tp_0_ch_0.tif` (2.8 GB)
-2. **Reference: StitchIt's stitch of the same section,** which places tiles by stage position, with its own rotation correction.
-   - [ ] the `stitchedImages_100` directory under `/nemo/project/proj-lm-kohlj/working/brainsaw_data/JKAW216/` (`Y:\working\brainsaw_data\JKAW216\`), section 0150. The layout inside hasn't been checked; read-only.
-3. **Ladder: the z-offset outliers** behind the "implausible placements" caveat in the README:
-   - [ ] `ladder/stitched/JKAW216-0201-fused/fused_fused_tp_0_ch_0.tif` (3.8 GB; the most neighbouring pairs a whole stack apart, 4%)
-   - [ ] `ladder/stitched/JKAW216-0214-fused/fused_fused_tp_0_ch_0.tif` (3.8 GB; the steepest z gradient, 16 planes)
-   - Which tiles are outliers comes from `python3 profiling/z_offsets.py ladder/stitched --tiles z_tiles.csv`; sort by `z_rel`. Positions are in pixels.
-   - Also check whether the z gradient is real: the top and bottom planes should show different tissue across the section if it is.
-4. **`delaune` baseline: a "good" section,** to confirm by eye the misalignment found in the XMLs (median tile about 400 px from its stage position):
-   - [ ] `stitched/delaune_220501_hml_old_young_female_male-0020-fused/fused_fused_tp_0_ch_0.tif` (4.5 GB; `ch_1` is the other channel)
-
-**Disk to free once the checks are done** (temporary outputs, not needed for the figures):
-- [ ] `sweep/st_opt-oneround2/JKAW216-0150-fused/fused_fused_tp_0_ch_0.tif` is **714 GB**, the failed `opt-oneround` stitch (1,447 planes). Delete it now unless it's wanted as an example. Its outcome and steps rows are already recorded in `sweep/prof`.
-- Keep each `*_dataset.xml` before deleting a stitch directory, as with the `delaune` baseline.
-
 **Still open:**
 - **Run the stitching parameter sweep.** **Phase 1 submitted 2026-12-12.** The submission printed `baseline: 0 run() line(s) changed`, and positions were skipped for all three sections. Job IDs (conversion → stitch):
   - 0260: 66448911 → 66448912 (tasks 0–8);
@@ -893,8 +895,8 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   `pairwise-full` also sets `downsample_in_z=1`, because upstream downsamples z by 2 as well. So any slowdown in it partly comes from the extra z resolution.
 
   **Phase 2 finished and analysed 2026-12-12:** see "Results" under "Stitching parameter sweep". Still to do:
-  - inspect `filter-shift` against `baseline` visually at tile seams, e.g. 0150 in `sweep/st_filter-shift2` and `sweep/st_baseline2`;
-  - decide whether to propose a parameter change upstream;
+  - ~~inspect `filter-shift` against `baseline` visually~~ **done 2026-12-13:** `filter-shift` looked at least as good (see "Visual checks" near the top);
+  - ~~decide whether to propose a parameter change upstream~~ **2026-12-13:** the README now proposes `filter-shift` as a fourth cost fix, in a new "Stitching parameters" section. It's deliberately left out of the summary table, because it hasn't been combined with the other three fixes or fitted across sizes. To make it a parent-repo change, rerun it with the 2-CPU stitch on the ladder sizes, 0120 included;
   - run `collect_steps.py sweep/prof`.
 
   The plan as written before the run (steps 1–3 below are done):
