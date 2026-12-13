@@ -143,9 +143,9 @@ overlap) or 2 planes in z. Three sections, at upstream's 6 CPUs:
 | 690 | 8.0 min, 0.80 | 3.0 min, 0.30 | 292 → 20 | 22 → 17 |
 | 1,218 | 24.7 min, 2.47 | 6.1 min, 0.61 | 1,160 → 74 | 27 → 19 |
 
-- **Cost grows about linearly with section size:** as bytes^1.06, against 1.64 for upstream on the same three sections. Three points only, so this is rough.
+- **Cost grows about linearly with section size:** as bytes^1.08, against 1.70 for upstream (fitted to all 17 stitches at upstream's parameters). Three points only for `filter-shift`, so this is rough.
 - **Checked by eye,** the filtered stitches looked at least as good as upstream's: the same on the 1,218-tile section, and better on the 690-tile one, where upstream's wasn't great.
-- **Whole brain, roughly:** at the 1,218-tile section's rate, about 140 core-h at 6 CPUs, against about 470. This isn't fitted across sizes, or combined with the 2-CPU stitch.
+- **Whole brain, roughly:** a power law through the three sections, summed over every section's real size, gives about 130 core-h at 6 CPUs, against about 470 for upstream. Three points extrapolated to 305 sections, and not combined with the 2-CPU stitch.
 - **Other variants tried, one change each:**
   - not dropping bad matches is as cheap, but its stitch looked worse;
   - a correlation threshold of 0.5 sat in between;

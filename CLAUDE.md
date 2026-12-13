@@ -897,7 +897,7 @@ Everything else in "Still open" below is **parked as findings**, not worked on, 
   **Phase 2 finished and analysed 2026-12-12:** see "Results" under "Stitching parameter sweep". Still to do:
   - ~~inspect `filter-shift` against `baseline` visually~~ **done 2026-12-13:** `filter-shift` looked at least as good (see "Visual checks" near the top);
   - ~~decide whether to propose a parameter change upstream~~ **2026-12-13:** the README now proposes `filter-shift` as a fourth cost fix, in a new "Stitching parameters" section. It's deliberately left out of the summary table, because it hasn't been combined with the other three fixes or fitted across sizes. To make it a parent-repo change, rerun it with the 2-CPU stitch on the ladder sizes, 0120 included;
-  - run `collect_steps.py sweep/prof`.
+  - ~~run `collect_steps.py sweep/prof`~~ **done 2026-12-13** (70 convert ok; 20 stitches `z_spread`, 1 `oversized`). `summarise.py` over ladder + WP4 + sweep (local copies; `ladder/prof` and `wp4/prof` had never been merged on the HPC) gives log–log exponents of 1.70 for upstream (17 stitches), against `filter-shift` 1.08, `opt-nodrop` 1.03, `pairwise-full` 1.17, `filter-r50` 1.24; whole-brain at 6 CPUs, power law summed over real section sizes: upstream 466 core-h, `filter-shift` 132, `opt-nodrop` 139, `filter-r50` 179, `pairwise-full` 200. These replace the hand-calculated 1.64/1.06/140 above.
 
   The plan as written before the run (steps 1–3 below are done):
   1. **Confirm Fiji used each variant's options,** from its stitch log (`slurm-<jobid>.out`):
