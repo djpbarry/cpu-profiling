@@ -27,8 +27,6 @@ opt-in options that should also go upstream (listed in `CLAUDE.md`).
 > point and measure your own (steps 3–5). Checked by eye, the stitched sections are usable but not
 > clean: errors are visible, and some sections have tiles displaced in depth (see "Caveats").
 
-![Stitching cost against threads, section size and tiles](docs/cpu_intensity.png)
-
 ### Summary
 
 **Stitching JKAW216 as upstream runs it would cost about 11,000 core-hours. Three changes bring that
@@ -38,10 +36,15 @@ The 2-CPU stitch's output was compared with the 6-CPU one on one section (1,053 
 2–32 CPUs). Fused size, average error and tile placements all fall within the spread between repeats
 of the same setting.
 
+![Whole-brain core-hours: upstream, then each fix added in turn](docs/headline.png)
+
 A fourth change, discarding implausible tile matches before the global optimisation, cut the
 stitch's cost by 1.7–4× on three sections, with no visible loss of quality (see "Stitching
-parameters" below). It isn't in the table, because it hasn't been combined with the other three
+parameters" below). It isn't in the chart, because it hasn't been combined with the other three
 or run across the whole brain.
+
+<details>
+<summary>The same numbers as a table, with core-hours per TB</summary>
 
 | Configuration | Conversion | Stitching | Total core-h | Core-h per TB raw |
 |---|---|---|---|---|
@@ -49,6 +52,8 @@ or run across the whole brain.
 | … stitch exits when BigStitcher finishes | ~7,400 | ~470 | ~7,900 | ~20,400 |
 | … and 32 tiles per conversion task, in one Python process | ~250 | ~470 | ~720 | ~1,900 |
 | … and the stitch on 2 CPUs instead of 6 | ~250 | ~320 | **~570** | **~1,500** |
+
+</details>
 
 - A core-hour is wall time × allocated CPUs, busy or not, because that's what an allocation
   costs. Conversion figures include SLURM's job start-up (from `sacct`). For the stitch, start-up
@@ -65,11 +70,18 @@ Converting one tile takes about **0.1 s**. Upstream submits one SLURM task per t
 first spends about 15–20 s in SLURM job start-up, then about 28 s starting `pixi run python` and
 importing its libraries. Same section (266 tiles) in every run below, from `sacct`:
 
+![Conversion core-hours against tiles per task](docs/conversion.png)
+
+<details>
+<summary>The same numbers as a table</summary>
+
 | Tiles per task | Mode | Median time per task | Core-h for the section |
 |---|---|---|---|
 | 1 (upstream) | – | 49 s | 7.05 |
 | 8 / 32 / 128 | one process per tile (`-m loop`) | 71 / 140 / 657 s | 1.40 / 0.75 / 0.91 |
 | 8 / 32 / 128 | one process per task (`-m batch`) | 48 / 48 / 56 s | 0.91 / 0.24 / **0.09** |
+
+</details>
 
 - **Batching cuts conversion's cost about 78×** at 128 tiles per task, with no loss of
   turnaround: every batched run finished within a minute of starting.
@@ -79,7 +91,14 @@ importing its libraries. Same section (266 tiles) in every run below, from `sacc
 
 ### Stitching cost grows faster than section size
 
-Each section was stitched once at upstream's allocation (6 CPUs, 128 GB):
+Each section was stitched once at upstream's allocation (6 CPUs, 128 GB). On the left, the orange
+squares are the same sections stitched with the shift filter described [below](#stitching-parameters-discard-implausible-matches-first),
+which removes the superlinear growth. On the right, the time goes to the global optimisation as sections grow.
+
+![Stitch cost against section size, and where the time goes](docs/stitching.png)
+
+<details>
+<summary>Per-section table</summary>
 
 | Tiles | Raw GB | Wall (min) | Core-h | Peak RSS (GB) | Global optimisation's share of wall |
 |---|---|---|---|---|---|
@@ -95,6 +114,8 @@ Each section was stitched once at upstream's allocation (6 CPUs, 128 GB):
 | 1,218 | 1.68 | 24.7 | 2.47 | 11.4 | 79% |
 | 1,364 | 1.89 | 32.6 | 3.26 | 13.3 | 82% |
 
+</details>
+
 - **Stitch core-h grows as raw bytes^1.72** (R² 0.98 on log scales; every section within 24% of the fit).
 - **Most stages grow linearly:** BigStitcher's resave to HDF5, its pairwise shifts and fusion all grow in proportion to the data.
 - **The global optimisation grows as about the 2.4th power, and dominates large sections.** It drops bad links one at a time and re-optimises after each, so its time also depends on how good the alignment is.
@@ -104,7 +125,13 @@ Each section was stitched once at upstream's allocation (6 CPUs, 128 GB):
 ### Upstream's stitch allocation is far bigger than it needs
 
 Peak memory was 2.6–13.3 GB against a 128 GB request, and BigStitcher kept 1.7–3.7 of its 6 CPUs
-busy. One 1,053-tile section, stitched twice at each thread count, all with 48 GB:
+busy. One 1,053-tile section, stitched twice at each thread count, all with 48 GB (blue dots; the
+orange square is upstream's 6 CPUs):
+
+![Stitch cost and turnaround against threads](docs/threads.png)
+
+<details>
+<summary>The same numbers as a table</summary>
 
 | Threads | CPUs allocated | Wall (min) | Core-h | CPUs busy | Peak RSS (GB) |
 |---|---|---|---|---|---|
@@ -115,6 +142,8 @@ busy. One 1,053-tile section, stitched twice at each thread count, all with 48 G
 | 8 | 8 | 16 | 2.13 | 3.7 | 9–10 |
 | 16 | 16 | 15 | 4.1 | 5.2–5.9 | 9–11 |
 | 32 | 32 | 19 | 10.4 | 11.7 | 9–10 |
+
+</details>
 
 - **The smallest allocation is the cheapest: 2 CPUs cost 31% fewer core-h than upstream's 6,** with turnaround going from 16.5 to 34 minutes. One thread gains nothing, because SLURM allocates 2 CPUs (one physical core) either way.
 - **Wall time stops improving at about 8 threads.** At 32 the stitch is slower and costs 9× as much.
@@ -135,13 +164,21 @@ faster than section size.
 
 `filter-shift` turns on a filter already in the macro's `Filter pairwise shifts` step, which upstream
 passes but leaves off: discard any match that moves a tile more than 10 px in x or y (half the
-overlap) or 2 planes in z. Three sections, at upstream's 6 CPUs:
+overlap) or 2 planes in z. Three sections, at upstream's 6 CPUs, with each variant changing one
+setting of upstream's macro (orange is the shift filter):
+
+![Stitch core-hours of each parameter variant on three sections](docs/variants.png)
+
+<details>
+<summary>Upstream against the shift filter, in more detail</summary>
 
 | Tiles | Upstream: wall, core-h | `filter-shift`: wall, core-h | Global optimisation (s), upstream → `filter-shift` | Fused depth (planes), upstream → `filter-shift` |
 |---|---|---|---|---|
 | 266 | 2.0 min, 0.20 | 1.2 min, 0.12 | 31 → 1 | 15 → 14 |
 | 690 | 8.0 min, 0.80 | 3.0 min, 0.30 | 292 → 20 | 22 → 17 |
 | 1,218 | 24.7 min, 2.47 | 6.1 min, 0.61 | 1,160 → 74 | 27 → 19 |
+
+</details>
 
 - **Cost grows about linearly with section size:** as bytes^1.08, against 1.70 for upstream (fitted to all 17 stitches at upstream's parameters). Three points only for `filter-shift`, so this is rough.
 - **Checked by eye,** the filtered stitches looked at least as good as upstream's: the same on the 1,218-tile section, and better on the 690-tile one, where upstream's wasn't great.
@@ -287,7 +324,18 @@ pixi run python profiling/summarise.py --run JKAW216=ladder/prof --run JKAW216=w
   - `loglog_exponent`, the linear fit, `statuses` and `notes`.
 - **`storage_by_section.csv`**: raw, converted, HDF5 and fused bytes for each section.
 - **`scaling_fit.csv`**: linear and power-law fits of core-h against raw bytes.
-- **`cpu_intensity.png`**: the figure above.
+- **`cpu_intensity.png`**: core-h per TB against threads, and stitch cost against section size.
+
+The figures in this README come from `profiling/readme_figures.py`, which reads the merged
+profile directories:
+
+```bash
+pixi run python profiling/readme_figures.py --ladder ladder/prof --wp4 wp4/prof --sweep sweep/prof \
+    --section-sizes jkaw_sections.csv --outdir docs
+```
+
+(`--section-sizes` takes `section,raw_bytes,tiles`. The headline and conversion charts use
+numbers written into the script, from `sacct` and from the estimates above.)
 
 `profiling/harvest_sacct.py OUTDIR --start 2026-12-01` does the same accounting for past jobs from
 `sacct`, including the time SLURM spends starting each job, which the profiling rows leave out.
@@ -326,7 +374,8 @@ pixi run python profiling/summarise.py --run JKAW216=ladder/prof --run JKAW216=w
 | `profiling/stitch_variants.txt` | named stitching-parameter variants for `-P` |
 | `profiling/z_offsets.py` | where BigStitcher placed each tile in z, from the dataset XMLs |
 | `profiling/collect_steps.py` | merges a profiling directory and assigns each step a status |
-| `profiling/summarise.py` | core-h per TB, storage and fits; draws the figure |
+| `profiling/summarise.py` | core-h per TB, storage and fits; draws a summary figure |
+| `profiling/readme_figures.py` | draws this README's figures from merged profile directories |
 | `profiling/harvest_sacct.py` | the same accounting for past jobs, from `sacct` |
 | `profiling/fiji_java21.sh` | starts current Fiji under Java 21 on nodes with old glibc |
 | `profiling/check_fiji.ijm`, `timing_selftest.ijm` | checks of a Fiji install and of stage timing |
